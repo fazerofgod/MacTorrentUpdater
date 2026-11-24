@@ -1,0 +1,17 @@
+# .gitignore
+.DS_Store
+.venv/
+__pycache__/
+*.pyc
+data/logs/
+data/cache.json
+data/cache_corrupted*.json
+.env
+data/saves/
+data/homebrew_index.json
+data/favicons/
+.pytest_cache/
+# Données personnelles / locales
+data/settings.json
+data/downloads/
+.claude/settings.local.json

@@ -1,0 +1,1196 @@
+"""Popin « Gérer les sources » : liste de blocs et formulaire, même fenêtre."""
+
+import html
+import re
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from PySide6.QtCore import QObject, QThread, QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPalette, QPixmap
+from PySide6.QtNetwork import (
+    QNetworkAccessManager,
+    QNetworkReply,
+    QNetworkRequest,
+)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QAbstractItemView,
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.core.providers.custom import (
+    DEFAULT_RESULT_XPATH,
+    _fetch_error_message,
+    analyze_source,
+    test_source,
+    validate_source_config,
+)
+from app.core.providers.custom_structure import check_xpath
+from app.core.query_template import PLACEHOLDER, replace_sample
+from app.core.sources import builtin_names, describe_sources
+from app.ui import theme
+from app.ui.icons import (
+    initial_pixmap,
+    rounded_pixmap,
+    sliders_icon,
+    style_icon_button,
+)
+from app.ui.query_url_edit import QueryUrlEdit
+from app.ui.styles import app_stylesheet
+from app.ui.table_model import safe_link
+
+URL_HELP = "{query} sera remplacé par le nom de l'application"
+ADVANCED_HELP = (
+    "Le bloc est le XPath d'un résultat entier ; nom, version et lien sont "
+    "relatifs à ce bloc (commencent par « . »). « Analyser la page » les "
+    "remplit automatiquement."
+)
+LOCKED_NOTE = (
+    "Cette source intégrée n'a pas de page de recherche modifiable : "
+    "seul son nom peut être changé."
+)
+
+# (clé de configuration, libellé, relatif au bloc)
+XPATH_FIELDS = (
+    ("item_xpath", "Bloc (XPath)", False),
+    ("name_xpath", "Nom (relatif)", True),
+    ("version_xpath", "Version (relatif)", True),
+    ("link_xpath", "Lien (relatif)", True),
+)
+
+FAVICON_LIMIT = 256 * 1024
+FAVICON_TIMEOUT_MS = 5000
+DEFAULT_FAVICON_DIR = Path(__file__).resolve().parents[2] / "data" / "favicons"
+_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+LABEL_WIDTH = 150
+
+_orphans: list = []
+
+
+def _release(worker) -> None:
+    if worker in _orphans:
+        _orphans.remove(worker)
+
+
+def _button(text: str, name: str | None = None) -> QPushButton:
+    """Bouton qui ne se déclenche pas sur Entrée (réservé à Enregistrer)."""
+    button = QPushButton(text)
+    button.setAutoDefault(False)
+    if name:
+        button.setObjectName(name)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+def _label(text: str) -> QLabel:
+    """Libellé de formulaire de largeur fixe (colonnes alignées)."""
+    label = QLabel(text)
+    label.setFixedWidth(LABEL_WIDTH)
+    return label
+
+
+# --- Workers -----------------------------------------------------------------
+
+
+class SourceTestWorker(QThread):
+    """Teste une source hors du thread UI (résultat de `test_source`)."""
+
+    outcome = Signal(object)
+
+    def __init__(self, config: dict, app_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self.app_name = app_name
+
+    def run(self) -> None:
+        try:
+            result = test_source(self.config, self.app_name)
+        except Exception as exc:  # le test ne doit jamais planter l'UI
+            result = {
+                "status": "error",
+                "message": f"Erreur inattendue : {type(exc).__name__}",
+                "first_result": None,
+                "result": None,
+            }
+        self.outcome.emit(result)
+
+
+class AnalyzeWorker(QThread):
+    """Analyse la page de résultats d'une source hors du thread UI."""
+
+    outcome = Signal(object)
+
+    def __init__(self, config: dict, app_name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.config = config
+        self.app_name = app_name
+
+    def run(self) -> None:
+        try:
+            result = analyze_source(self.config, self.app_name)
+        except Exception as exc:  # l'analyse ne doit jamais planter l'UI
+            result = {"error": _fetch_error_message(exc)}
+        self.outcome.emit(result)
+
+
+# --- Favicons ------------------------------------------------------------------
+
+
+class FaviconLoader(QObject):
+    """Favicons de sources : mémoire, disque (data/favicons), puis réseau.
+
+    Requêtes asynchrones (QNetworkAccessManager), https uniquement,
+    256 Ko maximum, une seule tentative par site et par session.
+    """
+
+    ready = Signal(str)
+
+    def __init__(self, parent=None, cache_dir=None, network: bool = True):
+        super().__init__(parent)
+        self._dir = Path(cache_dir) if cache_dir else DEFAULT_FAVICON_DIR
+        self._manager = QNetworkAccessManager(self) if network else None
+        self._memory: dict[str, QPixmap] = {}
+        self._pending: set[str] = set()
+        self._failed: set[str] = set()
+
+    @staticmethod
+    def valid_host(host: str) -> bool:
+        return bool(host) and len(host) <= 253 and bool(
+            _HOST_RE.fullmatch(host)
+        )
+
+    def pixmap(self, host: str) -> QPixmap | None:
+        """Favicon si connu ; sinon lance (une fois) son chargement."""
+        host = (host or "").strip().lower()
+        if not self.valid_host(host):
+            return None
+        if host in self._memory:
+            return self._memory[host]
+
+        path = self._dir / f"{host}.png"
+        if path.is_file():
+            pixmap = QPixmap(str(path))
+            if not pixmap.isNull():
+                self._memory[host] = pixmap
+                return pixmap
+
+        if (
+            self._manager is not None
+            and host not in self._pending
+            and host not in self._failed
+        ):
+            self._fetch(host)
+        return None
+
+    def _fetch(self, host: str) -> None:
+        self._pending.add(host)
+        request = QNetworkRequest(QUrl(f"https://{host}/favicon.ico"))
+        request.setAttribute(
+            QNetworkRequest.Attribute.RedirectPolicyAttribute,
+            QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy,
+        )
+        request.setTransferTimeout(FAVICON_TIMEOUT_MS)
+        request.setRawHeader(b"User-Agent", b"MacTorrentUpdaterBeta6/Favicon")
+        reply = self._manager.get(request)
+        reply.setReadBufferSize(FAVICON_LIMIT + 1)
+
+        def on_progress(received, total):
+            if received > FAVICON_LIMIT or total > FAVICON_LIMIT:
+                reply.abort()
+
+        reply.downloadProgress.connect(on_progress)
+        reply.finished.connect(lambda: self._finished(host, reply))
+
+    def _finished(self, host: str, reply: QNetworkReply) -> None:
+        self._pending.discard(host)
+        try:
+            ok = reply.error() == QNetworkReply.NetworkError.NoError
+            data = bytes(reply.read(FAVICON_LIMIT + 1)) if ok else b""
+        finally:
+            reply.deleteLater()
+
+        image = QImage.fromData(data) if 0 < len(data) <= FAVICON_LIMIT else None
+        if image is None or image.isNull():
+            self._failed.add(host)
+            return
+
+        pixmap = QPixmap.fromImage(image)
+        self._memory[host] = pixmap
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            pixmap.save(str(self._dir / f"{host}.png"), "PNG")
+        except OSError:
+            pass  # le cache disque est facultatif
+        self.ready.emit(host)
+
+
+# --- Bloc de la liste -----------------------------------------------------------
+
+
+class SourceCard(QFrame):
+    """Un bloc de la liste : favicon, nom, type, état et actions."""
+
+    def __init__(self, row: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.row = row
+        self.setObjectName("source_card")
+        self.setProperty("dim", not row["enabled"])
+
+        self.icon_label = QLabel()
+        self.icon_label.setFixedSize(theme.FAVICON_SIZE, theme.FAVICON_SIZE)
+        self.set_favicon(None)
+
+        self.name_label = QLabel(row["label"])
+        self.name_label.setTextFormat(Qt.PlainText)
+        self.kind_label = QLabel("Intégré" if row["builtin"] else "Personnalisé")
+        self.kind_label.setObjectName("badge")
+        self.torrent_label = QLabel("Torrent")
+        self.torrent_label.setObjectName("badge")
+        self.torrent_label.setVisible(bool(row.get("is_torrent")))
+        self.state_label = QLabel("Désactivée")
+        self.state_label.setObjectName("muted")
+        self.state_label.setVisible(not row["enabled"])
+        if row.get("search_url"):
+            self.setToolTip(row["search_url"])
+
+        self.toggle_btn = _button("Désactiver" if row["enabled"] else "Activer")
+        self.edit_btn = _button("Éditer")
+        self.delete_btn = _button("Supprimer", "danger")
+        for button in (self.toggle_btn, self.edit_btn, self.delete_btn):
+            button.setAccessibleName(f"{button.text()} {row['label']}")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(
+            theme.SPACE_MD, theme.SPACE_SM, theme.SPACE_MD, theme.SPACE_SM
+        )
+        layout.setSpacing(theme.SPACE_MD)
+        layout.addWidget(self.icon_label)
+        layout.addWidget(self.name_label)
+        layout.addWidget(self.kind_label)
+        layout.addWidget(self.torrent_label)
+        layout.addWidget(self.state_label)
+        layout.addStretch()
+        layout.addWidget(self.toggle_btn)
+        layout.addWidget(self.edit_btn)
+        layout.addWidget(self.delete_btn)
+
+    def set_favicon(self, pixmap: QPixmap | None) -> None:
+        if pixmap is None or pixmap.isNull():
+            pixmap = initial_pixmap(
+                self.row["label"], theme.FAVICON_SIZE, theme.RADIUS_SM
+            )
+        else:
+            pixmap = rounded_pixmap(
+                pixmap, theme.FAVICON_SIZE, theme.RADIUS_SM
+            )
+        self.icon_label.setPixmap(pixmap)
+
+
+# --- Formulaire -------------------------------------------------------------------
+
+
+class SourceForm(QWidget):
+    """Page formulaire : ajout ou édition (source perso ou intégrée)."""
+
+    saved = Signal()      # enregistré : retour à la liste
+    changed = Signal()    # configuration modifiée sans quitter (rétablir)
+    cancelled = Signal()  # retour à la liste sans enregistrer
+
+    def __init__(self, settings, parent=None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self._row: dict | None = None
+        self._legacy_xpath = ""
+        self._worker = None
+        self._analysis_worker = None
+        self._structures: list[dict] = []
+        self.open_url = None  # callable(str) injecté par la popin
+
+        # --- en-tête
+        self.back_btn = _button("← Sources", "link")
+        self.title_label = QLabel("Ajouter une source")
+        self.title_label.setObjectName("dialog_title")
+        header = QHBoxLayout()
+        header.addWidget(self.back_btn)
+        header.addStretch()
+
+        self.locked_note = QLabel(LOCKED_NOTE)
+        self.locked_note.setObjectName("muted")
+        self.locked_note.setWordWrap(True)
+
+        # --- champs principaux
+        self.name_edit = QLineEdit()
+        self.url_edit = QueryUrlEdit()
+        self.url_edit.setPlaceholderText("https://exemple.com/?s={query}")
+        self.url_help = QLabel(URL_HELP)
+        self.url_help.setObjectName("muted")
+        self.url_help.setWordWrap(True)
+        self.replace_btn = _button("")
+        self.replace_btn.setVisible(False)
+        self.replace_btn.clicked.connect(self._replace_sample)
+        self.test_app_edit = QLineEdit(
+            self.settings.get_ui_option("test_app_name")
+        )
+        self.test_app_edit.setFixedWidth(150)
+        self.test_app_edit.editingFinished.connect(self._persist_test_app)
+
+        self.analyze_btn = _button("Analyser la page")
+        self.analyze_btn.clicked.connect(self._start_analysis)
+        self.advanced_btn = QToolButton()
+        style_icon_button(
+            self.advanced_btn,
+            sliders_icon(),
+            "Avancé : afficher les champs XPath",
+        )
+        self.advanced_btn.setCheckable(True)
+        self.advanced_btn.setAccessibleName("Avancé")
+
+        for edit in (self.name_edit, self.url_edit, self.test_app_edit):
+            edit.setFixedHeight(theme.FIELD_HEIGHT)
+        self.name_edit.setFixedWidth(theme.FORM_WIDTH)
+        self.url_edit.setFixedWidth(theme.FORM_WIDTH)
+        self.analyze_btn.setFixedHeight(theme.FIELD_HEIGHT)
+
+        url_box = QWidget()
+        url_layout = QVBoxLayout(url_box)
+        url_layout.setContentsMargins(0, 0, 0, 0)
+        url_layout.setSpacing(theme.SPACE_XS)
+        url_layout.addWidget(self.url_edit)
+        url_layout.addWidget(self.url_help)
+        url_layout.addWidget(self.replace_btn, 0, Qt.AlignLeft)
+        self.url_box = url_box
+
+        test_box = QWidget()
+        test_layout = QHBoxLayout(test_box)
+        test_layout.setContentsMargins(0, 0, 0, 0)
+        test_layout.setSpacing(theme.SPACE_SM)
+        test_layout.addWidget(self.test_app_edit)
+        test_layout.addWidget(self.analyze_btn)
+        test_layout.addWidget(self.advanced_btn)
+        test_layout.addStretch()
+        self.test_box = test_box
+
+        self.form = QFormLayout()
+        self.form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint
+        )
+        self.form.setHorizontalSpacing(theme.SPACE_LG)
+        self.form.setVerticalSpacing(theme.SPACE_MD)
+        self.form.addRow(_label("Nom"), self.name_edit)
+        self.form.addRow(_label("URL de recherche"), url_box)
+        self.form.addRow(_label("Application de test"), test_box)
+        self.torrent_check = QCheckBox("Est-ce un site torrent ?")
+        self.form.addRow(_label("Type de site"), self.torrent_check)
+
+        # --- analyse et structures détectées
+        self.analysis_message = QLabel("")
+        self.analysis_message.setWordWrap(True)
+        self.analysis_message.setVisible(False)
+        self.structure_list = QListWidget()
+        self.structure_list.setMaximumHeight(96)
+        self.structure_list.currentRowChanged.connect(self._structure_chosen)
+        self.structure_list.setVisible(False)
+        self.samples_table = QTableWidget(0, 4)
+        self.samples_table.setHorizontalHeaderLabels(
+            ["Nom", "Version", "Lien", "Correspond"]
+        )
+        self.samples_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.samples_table.setMaximumHeight(190)
+        self.samples_table.horizontalHeader().setStretchLastSection(True)
+        self.samples_table.setVisible(False)
+
+        # --- section avancée (XPath, validation inline)
+        self.advanced_box = QWidget()
+        advanced_layout = QVBoxLayout(self.advanced_box)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_help = QLabel(ADVANCED_HELP)
+        advanced_help.setObjectName("muted")
+        advanced_help.setWordWrap(True)
+        advanced_layout.addWidget(advanced_help)
+        advanced_form = QFormLayout()
+        advanced_form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        advanced_form.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+        advanced_form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint
+        )
+        advanced_form.setHorizontalSpacing(theme.SPACE_LG)
+        advanced_form.setVerticalSpacing(theme.SPACE_SM)
+        self.xpath_edits: dict[str, QLineEdit] = {}
+        self.xpath_errors: dict[str, QLabel] = {}
+        for key, label, relative in XPATH_FIELDS:
+            edit = QLineEdit()
+            edit.setFixedHeight(theme.FIELD_HEIGHT)
+            edit.setFixedWidth(theme.FORM_WIDTH)
+            error = QLabel("")
+            error.setObjectName("field_error")
+            error.setWordWrap(True)
+            error.setFixedWidth(theme.FORM_WIDTH)
+            error.setVisible(False)
+            box = QWidget()
+            box_layout = QVBoxLayout(box)
+            box_layout.setContentsMargins(0, 0, 0, 0)
+            box_layout.setSpacing(2)
+            box_layout.addWidget(edit)
+            box_layout.addWidget(error)
+            advanced_form.addRow(_label(label), box)
+            edit.textChanged.connect(
+                lambda _t, k=key: self._check_field(k)
+            )
+            self.xpath_edits[key] = edit
+            self.xpath_errors[key] = error
+        advanced_layout.addLayout(advanced_form)
+        self.item_edit = self.xpath_edits["item_xpath"]
+        self.name_xpath_edit = self.xpath_edits["name_xpath"]
+        self.version_edit = self.xpath_edits["version_xpath"]
+        self.link_edit = self.xpath_edits["link_xpath"]
+        self.advanced_box.setVisible(False)
+        self.advanced_btn.toggled.connect(self.advanced_box.setVisible)
+
+        # --- résultat (texte sélectionnable, lien cliquable)
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        self.message.setTextFormat(Qt.RichText)
+        self.message.setTextInteractionFlags(
+            Qt.TextBrowserInteraction | Qt.TextSelectableByMouse
+        )
+        self.message.setOpenExternalLinks(False)
+        self.message.linkActivated.connect(self._open_link)
+        palette = self.message.palette()
+        palette.setColor(QPalette.Link, QColor(theme.ACCENT_STRONG))
+        self.message.setPalette(palette)
+
+        # --- contenu défilant
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, theme.SPACE_SM, 0)
+        body.setSpacing(theme.SPACE_MD)
+        body.addWidget(self.locked_note)
+        body.addLayout(self.form)
+        body.addWidget(self.analysis_message)
+        body.addWidget(self.structure_list)
+        body.addWidget(self.samples_table)
+        body.addWidget(self.advanced_box)
+        body.addWidget(self.message)
+        body.addStretch()
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(content)
+
+        # --- boutons du formulaire
+        self.test_btn = _button("Tester")
+        self.test_btn.clicked.connect(self._start_test)
+        self.save_btn = _button("Enregistrer", "primary")
+        self.save_btn.setAutoDefault(True)
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self.save)
+        self.cancel_btn = _button("Annuler")
+        self.cancel_btn.clicked.connect(self._cancel)
+        self.reset_btn = _button("Rétablir les valeurs par défaut", "link")
+        self.reset_btn.clicked.connect(self._reset_builtin)
+        self.back_btn.clicked.connect(self._cancel)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(theme.SPACE_SM)
+        buttons.addWidget(self.test_btn)
+        buttons.addWidget(self.save_btn)
+        buttons.addWidget(self.cancel_btn)
+        buttons.addStretch()
+        buttons.addWidget(self.reset_btn)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme.SPACE_MD)
+        layout.addLayout(header)
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.scroll, 1)
+        layout.addLayout(buttons)
+
+        self.url_edit.textChanged.connect(self._refresh_url_hints)
+        self.test_app_edit.textChanged.connect(self._refresh_url_hints)
+        self.load(None)
+
+    # --- Chargement ------------------------------------------------------------
+
+    def load(self, row: dict | None = None) -> None:
+        """Affiche le formulaire : `row` (describe_sources) ou nouvelle source."""
+        self._stop_worker()
+        self._row = row
+        builtin = bool(row and row["builtin"])
+        editable = set(row["editable_fields"]) if row else None
+
+        def can(field: str) -> bool:
+            return editable is None or field in editable
+
+        config = row["config"] if row else {}
+        self.title_label.setText(
+            f"Éditer « {row['label']} »" if row else "Ajouter une source"
+        )
+        self.name_edit.setText(config.get("label", ""))
+        self.url_edit.setText(config.get("search_url", ""))
+        self._legacy_xpath = config.get("result_xpath") or ""
+        for key, _label, _rel in XPATH_FIELDS:
+            self.xpath_edits[key].setText(config.get(key, "") or "")
+        self.test_app_edit.setText(self.settings.get_ui_option("test_app_name"))
+        self.torrent_check.setChecked(bool(config.get("is_torrent", False)))
+        self.form.setRowVisible(self.torrent_check, can("is_torrent"))
+
+        has_url = can("search_url")
+        has_structure = can("item_xpath")
+        self.form.setRowVisible(self.url_box, has_url)
+        self.form.setRowVisible(self.test_box, has_url)
+        self.advanced_btn.setVisible(has_structure)
+        self.locked_note.setVisible(not has_url)
+        self.test_btn.setVisible(has_url)
+        self.reset_btn.setVisible(builtin)
+        self.save_btn.setText("Enregistrer")
+
+        if row is None:
+            opened = False
+        elif builtin:
+            opened = has_structure and bool(row.get("overridden"))
+        else:
+            opened = any(
+                config.get(key) for key, _l, _r in XPATH_FIELDS
+            ) or (self._legacy_xpath not in ("", DEFAULT_RESULT_XPATH))
+        self.advanced_btn.setChecked(bool(opened) and has_structure)
+        self.advanced_box.setVisible(self.advanced_btn.isChecked())
+
+        self._clear_results()
+        self._refresh_url_hints()
+        for key, _l, _r in XPATH_FIELDS:
+            self._check_field(key)
+
+    def _clear_results(self) -> None:
+        self._structures = []
+        self.structure_list.clear()
+        self.structure_list.setVisible(False)
+        self.samples_table.setRowCount(0)
+        self.samples_table.setVisible(False)
+        self._set_analysis("")
+        self._set_message("", None)
+
+    # --- Saisie de l'URL ---------------------------------------------------------
+
+    def _test_app(self) -> str:
+        return " ".join(self.test_app_edit.text().split())
+
+    def _persist_test_app(self) -> None:
+        app = self._test_app()
+        if app and app != self.settings.get_ui_option("test_app_name"):
+            try:
+                self.settings.set_ui_option("test_app_name", app)
+            except OSError:
+                pass  # préférence non critique
+
+    def _refresh_url_hints(self, *_args) -> None:
+        url = self.url_edit.text().strip()
+        app = self._test_app()
+        if PLACEHOLDER in url:
+            self.url_help.setText(
+                "Aperçu pour « " + app + " » : "
+                + url.replace(PLACEHOLDER, quote_plus(app))
+                if app
+                else URL_HELP
+            )
+        elif url:
+            self.url_help.setText(
+                f"Ajoute {PLACEHOLDER} à l'endroit où le nom de "
+                "l'application doit apparaître (clic dans le champ)."
+            )
+        else:
+            self.url_help.setText(URL_HELP)
+
+        replaced = replace_sample(url, app) if app else None
+        self.replace_btn.setVisible(replaced is not None)
+        if replaced is not None:
+            self.replace_btn.setText(f"Remplacer « {app} » par {PLACEHOLDER}")
+
+    def _replace_sample(self) -> None:
+        replaced = replace_sample(self.url_edit.text().strip(), self._test_app())
+        if replaced is not None:
+            self.url_edit.setText(replaced)
+
+    # --- Configuration -------------------------------------------------------------
+
+    def _base_config(self) -> dict:
+        self.url_edit.normalize()
+        config = {
+            "label": self.name_edit.text(),
+            "search_url": self.url_edit.text(),
+            "is_torrent": self.torrent_check.isChecked(),
+        }
+        if self._row and not self._row["builtin"]:
+            config["name"] = self._row["name"]
+        return config
+
+    def _config(self) -> dict:
+        return {
+            **self._base_config(),
+            "result_xpath": self._legacy_xpath,
+            **{
+                key: edit.text() for key, edit in self.xpath_edits.items()
+            },
+        }
+
+    def _reserved(self) -> set[str]:
+        if self._row and self._row["builtin"]:
+            return set()
+        own = self._row["name"] if self._row else None
+        existing = {
+            item["name"]
+            for item in self.settings.get_sources_config()["custom_sources"]
+            if item["name"] != own
+        }
+        return set(builtin_names()) | existing
+
+    def _validated(self) -> dict | None:
+        try:
+            return validate_source_config(
+                self._config(), reserved_names=self._reserved()
+            )
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return None
+
+    # --- Messages --------------------------------------------------------------------
+
+    @staticmethod
+    def _style(label: QLabel, color: str | None) -> None:
+        label.setStyleSheet(f"color: {color};" if color else "")
+
+    def _set_analysis(self, text: str, color: str | None = None) -> None:
+        self._style(self.analysis_message, color)
+        self.analysis_message.setText(text)
+        self.analysis_message.setVisible(bool(text))
+
+    def _set_message(self, rich_text: str, color: str | None) -> None:
+        self._style(self.message, color)
+        self.message.setText(rich_text)
+
+    def _show_error(self, text: str) -> None:
+        self._set_message(html.escape(text), theme.DANGER)
+
+    def _open_link(self, url: str) -> None:
+        validated = safe_link(url)
+        if not validated:
+            return
+        if callable(self.open_url):
+            self.open_url(validated)
+        else:
+            QDesktopServices.openUrl(QUrl.fromEncoded(validated.encode()))
+
+    # --- Validation XPath inline ---------------------------------------------------
+
+    def _check_field(self, key: str) -> str | None:
+        relative = next(rel for k, _l, rel in XPATH_FIELDS if k == key)
+        text = self.xpath_edits[key].text().strip()
+        problem = check_xpath(text, relative) if text else None
+        label = self.xpath_errors[key]
+        label.setText(problem or "")
+        if problem:
+            label.setFixedHeight(label.heightForWidth(theme.FORM_WIDTH))
+        label.setVisible(bool(problem))
+        return problem
+
+    def _xpath_problems(self) -> dict[str, str]:
+        problems = {}
+        for key, _label, _rel in XPATH_FIELDS:
+            problem = self._check_field(key)
+            if problem:
+                problems[key] = problem
+        return problems
+
+    def _structure_fields_empty(self) -> bool:
+        return not any(e.text().strip() for e in self.xpath_edits.values())
+
+    def _ensure_structure(self) -> None:
+        """Sans choix explicite, retient la première structure qui correspond."""
+        if (
+            self._structures
+            and self.structure_list.currentRow() < 0
+            and self._structure_fields_empty()
+            and self._structures[0]["matched"] > 0
+        ):
+            self.structure_list.setCurrentRow(0)
+
+    # --- Analyse de la page ----------------------------------------------------------
+
+    def _start_analysis(self) -> None:
+        if self._analysis_worker is not None:
+            return
+        try:
+            base = validate_source_config(
+                self._base_config(), reserved_names=self._reserved()
+            )
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return
+        app_name = self._test_app()
+        if not app_name:
+            self._show_error("Indique une application de test.")
+            return
+        self._persist_test_app()
+
+        self._set_message("", None)
+        self._set_analysis("Analyse de la page en cours…")
+        self.analyze_btn.setEnabled(False)
+        self._analysis_worker = AnalyzeWorker(base, app_name, self)
+        self._analysis_worker.outcome.connect(self._analysis_done)
+        self._analysis_worker.finished.connect(self._analysis_finished)
+        self._analysis_worker.start()
+
+    def _analysis_done(self, result) -> None:
+        self._structures = []
+        self.structure_list.clear()
+        self.samples_table.setRowCount(0)
+        self.samples_table.setVisible(False)
+        self.structure_list.setVisible(False)
+
+        if result.get("error"):
+            self._set_analysis(
+                f"Analyse impossible : {result['error']}", theme.DANGER
+            )
+            return
+        if result.get("blocked"):
+            self._set_analysis(
+                f"{result['blocked']}. Ce site n'est pas pris en charge : "
+                "il demande un vrai navigateur.",
+                theme.DANGER,
+            )
+            return
+
+        structures = result.get("structures") or []
+        if not structures:
+            self._set_analysis(
+                "Aucune structure reconnue. Vérifie que l'application de "
+                "test existe sur ce site, ou renseigne les champs avancés.",
+                theme.WARNING,
+            )
+            return
+
+        self._structures = structures
+        self._set_analysis(
+            "Choisis la structure qui reflète le mieux les résultats."
+        )
+        for number, item in enumerate(structures, start=1):
+            best = item["best"]["version"] if item["best"] else "aucune"
+            self.structure_list.addItem(
+                f"Structure {number} — {item['count']} résultats, "
+                f"{item['matched']} correspondent · meilleure : {best}"
+            )
+        self.structure_list.setVisible(True)
+
+    def _structure_chosen(self, row: int) -> None:
+        if not 0 <= row < len(self._structures):
+            return
+        structure = self._structures[row]
+        for key, _label, _rel in XPATH_FIELDS:
+            self.xpath_edits[key].setText(structure[key])
+        self.advanced_btn.setChecked(True)
+
+        samples = structure["samples"]
+        self.samples_table.setRowCount(len(samples))
+        for index, sample in enumerate(samples):
+            cells = (
+                sample["name"],
+                sample["version"],
+                sample["url"],
+                "✓" if sample["match"] else "✗",
+            )
+            for column, text in enumerate(cells):
+                self.samples_table.setItem(
+                    index, column, QTableWidgetItem(text)
+                )
+        self.samples_table.setVisible(True)
+
+    def _analysis_finished(self) -> None:
+        worker, self._analysis_worker = self._analysis_worker, None
+        self.analyze_btn.setEnabled(True)
+        if worker is not None:
+            worker.deleteLater()
+
+    # --- Test --------------------------------------------------------------------------
+
+    def _start_test(self) -> None:
+        if self._worker is not None:
+            return
+        self._ensure_structure()
+        if self._xpath_problems():
+            self._show_error(
+                "Corrige les XPath signalés avant de tester la source."
+            )
+            return
+        config = self._validated()
+        if config is None:
+            return
+        app_name = self._test_app()
+        if not app_name:
+            self._show_error("Indique une application de test.")
+            return
+        self._persist_test_app()
+
+        self._set_message("Test en cours…", None)
+        self.test_btn.setEnabled(False)
+        self._worker = SourceTestWorker(config, app_name, self)
+        self._worker.outcome.connect(self._test_done)
+        self._worker.finished.connect(self._worker_finished)
+        self._worker.start()
+
+    def _test_done(self, result) -> None:
+        if not isinstance(result, dict):
+            result = {"status": "error", "message": str(result)}
+        status = result.get("status")
+        color = {"found": theme.SUCCESS, "not_found": theme.WARNING}.get(
+            status, theme.DANGER
+        )
+        text = html.escape(str(result.get("message") or "Test terminé."))
+
+        first = result.get("first_result")
+        url = safe_link(first.get("url")) if isinstance(first, dict) else None
+        if url:
+            link = (
+                f'<a href="{html.escape(url, quote=True)}" '
+                f'style="color:{theme.ACCENT_STRONG}">'
+                f"{html.escape(url)}</a>"
+            )
+            if html.escape(url) in text:
+                text = text.replace(html.escape(url), link, 1)
+            else:
+                name = " ".join(
+                    part
+                    for part in (first.get("name"), first.get("version"))
+                    if part
+                )
+                text += f"<br>1er résultat : {html.escape(name)} → {link}"
+        self._set_message(text, color)
+
+    def _worker_finished(self) -> None:
+        worker, self._worker = self._worker, None
+        self.test_btn.setEnabled(True)
+        if worker is not None:
+            worker.deleteLater()
+
+    def _detach(self, worker, slot, finished_slot) -> None:
+        """Détache un thread sans bloquer l'UI ; il finit en arrière-plan."""
+        for signal, target in (
+            (worker.outcome, slot),
+            (worker.finished, finished_slot),
+        ):
+            try:
+                signal.disconnect(target)
+            except (RuntimeError, TypeError):
+                pass
+        if worker.isRunning():
+            # Le thread reste référencé jusqu'à sa fin.
+            worker.setParent(None)
+            _orphans.append(worker)
+            worker.finished.connect(lambda w=worker: _release(w))
+            worker.finished.connect(worker.deleteLater)
+
+    def _stop_worker(self) -> None:
+        """Détache les threads de test et d'analyse (idempotent)."""
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            self._detach(worker, self._test_done, self._worker_finished)
+        analysis, self._analysis_worker = self._analysis_worker, None
+        if analysis is not None:
+            self._detach(
+                analysis, self._analysis_done, self._analysis_finished
+            )
+        self.test_btn.setEnabled(True)
+        self.analyze_btn.setEnabled(True)
+
+    # --- Enregistrement ------------------------------------------------------------------
+
+    def save(self) -> bool:
+        """Valide puis enregistre ; retourne False (message inline) sinon."""
+        self._ensure_structure()
+        if self._xpath_problems():
+            self._show_error(
+                "Corrige les XPath signalés avant d'enregistrer."
+            )
+            return False
+        self._persist_test_app()
+
+        row = self._row
+        try:
+            if row is not None and row["builtin"]:
+                self.settings.update_builtin_source(
+                    row["name"], self._config()
+                )
+            else:
+                config = self._validated()
+                if config is None:
+                    return False
+                if row is None:
+                    self.settings.add_custom_source(config)
+                else:
+                    self.settings.update_custom_source(row["name"], config)
+        except (OSError, ValueError) as exc:
+            self._show_error(f"Impossible d'enregistrer la source : {exc}")
+            return False
+        self._stop_worker()
+        self.saved.emit()
+        return True
+
+    def _reset_builtin(self) -> None:
+        row = self._row
+        if row is None or not row["builtin"]:
+            return
+        try:
+            self.settings.reset_builtin_source(row["name"])
+        except (OSError, ValueError) as exc:
+            self._show_error(f"Rétablissement impossible : {exc}")
+            return
+        fresh = next(
+            (
+                item
+                for item in describe_sources(self.settings.get_sources_config())
+                if item["name"] == row["name"]
+            ),
+            row,
+        )
+        self.load(fresh)
+        self.changed.emit()
+        self._set_message("Valeurs par défaut rétablies.", theme.SUCCESS)
+
+    def _cancel(self) -> None:
+        self._stop_worker()
+        self.cancelled.emit()
+
+
+# --- Popin ------------------------------------------------------------------------------
+
+
+class SourcesDialog(QDialog):
+    """« Gérer les sources » : liste de blocs, puis formulaire (même popin)."""
+
+    sources_changed = Signal()
+
+    def __init__(self, settings, parent=None, *, favicons=None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.setWindowTitle("Gérer les sources")
+        self.setMinimumSize(700, 580)
+        self.setStyleSheet(app_stylesheet())
+        self.favicons = favicons or FaviconLoader(self)
+        self.favicons.ready.connect(self._on_favicon)
+        self.cards: dict[str, SourceCard] = {}
+
+        # Page liste
+        title = QLabel("Gérer les sources")
+        title.setObjectName("dialog_title")
+        subtitle = QLabel(
+            "Active, modifie ou supprime les sources de recherche, "
+            "ou ajoutes-en une nouvelle."
+        )
+        subtitle.setObjectName("muted")
+        subtitle.setWordWrap(True)
+
+        self.cards_layout = QVBoxLayout()
+        self.cards_layout.setSpacing(theme.SPACE_SM)
+        self.add_block = _button("+ ajouter une source", "add_block")
+        self.add_block.setAccessibleName("Ajouter une source")
+        self.add_block.clicked.connect(lambda: self.show_form(None))
+        self.restore_link = _button(
+            "Restaurer les sources intégrées", "link"
+        )
+        self.restore_link.clicked.connect(self._restore_builtin)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, theme.SPACE_SM, 0)
+        content_layout.setSpacing(theme.SPACE_SM)
+        content_layout.addLayout(self.cards_layout)
+        content_layout.addWidget(self.add_block)
+        content_layout.addWidget(self.restore_link, 0, Qt.AlignLeft)
+        content_layout.addStretch()
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(content)
+
+        self.list_page = QWidget()
+        list_layout = QVBoxLayout(self.list_page)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.setSpacing(theme.SPACE_MD)
+        list_layout.addWidget(title)
+        list_layout.addWidget(subtitle)
+        list_layout.addWidget(self.scroll, 1)
+
+        # Page formulaire
+        self.form = SourceForm(settings)
+        self.form.open_url = self._open_url
+        self.form.saved.connect(self._form_saved)
+        self.form.changed.connect(self.sources_changed)
+        self.form.cancelled.connect(self.show_list)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.list_page)
+        self.stack.addWidget(self.form)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(
+            theme.SPACE_XL, theme.SPACE_XL, theme.SPACE_XL, theme.SPACE_XL
+        )
+        layout.addWidget(self.stack)
+
+        self._rebuild()
+
+    # --- Navigation ---------------------------------------------------------------
+
+    def show_list(self) -> None:
+        self._rebuild()
+        self.stack.setCurrentWidget(self.list_page)
+
+    def show_form(self, name: str | None = None) -> None:
+        """Ouvre le formulaire : nouvelle source ou édition de `name`."""
+        row = None
+        if name is not None:
+            row = next(
+                (
+                    item
+                    for item in describe_sources(
+                        self.settings.get_sources_config()
+                    )
+                    if item["name"] == name
+                ),
+                None,
+            )
+            if row is None:
+                return
+        self.form.load(row)
+        self.stack.setCurrentWidget(self.form)
+
+    def in_form(self) -> bool:
+        return self.stack.currentWidget() is self.form
+
+    def _form_saved(self) -> None:
+        self.show_list()
+        self.sources_changed.emit()
+
+    def _open_url(self, url: str) -> None:
+        parent = self.parent()
+        opener = getattr(parent, "open_external", None)
+        if callable(opener):
+            opener(url)
+        else:
+            QDesktopServices.openUrl(QUrl.fromEncoded(url.encode()))
+
+    # --- Liste ----------------------------------------------------------------------
+
+    def _rebuild(self) -> None:
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self.cards = {}
+
+        rows = describe_sources(self.settings.get_sources_config())
+        for row in rows:
+            if row["hidden"]:
+                continue
+            card = SourceCard(row)
+            name = row["name"]
+            card.toggle_btn.clicked.connect(
+                lambda _c=False, n=name: self._toggle(n)
+            )
+            card.edit_btn.clicked.connect(
+                lambda _c=False, n=name: self.show_form(n)
+            )
+            card.delete_btn.clicked.connect(
+                lambda _c=False, n=name: self._delete(n)
+            )
+            self.cards[name] = card
+            self.cards_layout.addWidget(card)
+            card.set_favicon(self.favicons.pixmap(row.get("host") or ""))
+
+        self.restore_link.setVisible(any(row["hidden"] for row in rows))
+
+    def _on_favicon(self, host: str) -> None:
+        for card in self.cards.values():
+            if (card.row.get("host") or "").lower() == host:
+                card.set_favicon(self.favicons.pixmap(host))
+
+    def _persist(self, action) -> bool:
+        try:
+            action()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self, "Sources", f"Modification impossible : {exc}"
+            )
+            return False
+        self._rebuild()
+        self.sources_changed.emit()
+        return True
+
+    def _toggle(self, name: str) -> None:
+        card = self.cards.get(name)
+        if card is None:
+            return
+        if card.row["enabled"]:
+            self._persist(lambda: self.settings.remove_source(name))
+        else:
+            self._persist(lambda: self.settings.restore_source(name))
+
+    def _delete(self, name: str) -> None:
+        card = self.cards.get(name)
+        if card is None:
+            return
+        extra = (
+            "\nElle pourra être restaurée depuis cette fenêtre."
+            if card.row["builtin"]
+            else ""
+        )
+        answer = QMessageBox.question(
+            self,
+            "Supprimer la source",
+            f"Supprimer la source « {card.row['label']} » ?{extra}",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._persist(lambda: self.settings.delete_source(name))
+
+    def _restore_builtin(self) -> None:
+        self._persist(self.settings.restore_builtin_sources)
+
+    # --- Fermeture ---------------------------------------------------------------------
+
+    def reject(self) -> None:
+        # Échap depuis le formulaire : retour à la liste avant de fermer.
+        if self.in_form():
+            self.form._cancel()
+            return
+        super().reject()
+
+    def done(self, result: int) -> None:
+        # Les threads sont détachés avant la destruction de la popin.
+        self.form._stop_worker()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self.form._stop_worker()
+        super().closeEvent(event)
