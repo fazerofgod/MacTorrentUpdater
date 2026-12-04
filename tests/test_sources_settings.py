@@ -120,9 +120,13 @@ def test_build_providers_and_describe(tmp_path):
     config = settings.get_sources_config()
 
     names = [p.name for p in build_providers(config)]
-    expected = [n for n in builtin_names() if n != "homebrew"]
+    # c411 (Torznab) est omise tant qu'elle n'est pas configurée.
+    expected = [
+        n for n in builtin_names() if n not in {"homebrew", "c411"}
+    ]
     assert names == expected + ["mon-site"]
-    assert [p.name for p in build_providers({})] == builtin_names()
+    unconfigured_free = [n for n in builtin_names() if n != "c411"]
+    assert [p.name for p in build_providers({})] == unconfigured_free
 
     rows = {row["name"]: row for row in describe_sources(config)}
     assert rows["homebrew"]["builtin"] and not rows["homebrew"]["enabled"]
@@ -134,4 +138,98 @@ def test_build_providers_and_describe(tmp_path):
 
 def test_build_providers_ignores_invalid_custom():
     config = {"custom_sources": [{"label": "x", "search_url": "http://a/{query}"}]}
-    assert [p.name for p in build_providers(config)] == builtin_names()
+    assert [p.name for p in build_providers(config)] == [
+        n for n in builtin_names() if n != "c411"
+    ]
+
+
+# --- C411 : clé d'API et cycle de vie (m3, m4) --------------------------
+
+C411_URL = "https://prowlarr.example.org/1/api"
+C411_KEY = "k3y-SECRET-0123456789abcdef"
+
+
+def _configure_c411(settings, url=C411_URL, key=C411_KEY):
+    settings.update_builtin_source(
+        "c411", {"label": "C411", "base_url": url, "api_key": key}
+    )
+
+
+def test_delete_c411_clears_url_and_key_so_restore_does_not_resurrect(
+    tmp_path,
+):
+    settings = new_settings(tmp_path)
+    _configure_c411(settings)
+    settings.delete_source("c411")
+    assert "api_key" not in settings.get_builtin_override("c411")
+    assert "base_url" not in settings.get_builtin_override("c411")
+    assert C411_KEY not in (tmp_path / "settings.json").read_text()
+
+    settings.restore_builtin_sources()
+    override = settings.get_builtin_override("c411")
+    assert "api_key" not in override and "base_url" not in override
+    row = next(
+        r for r in describe_sources(settings.get_sources_config())
+        if r["name"] == "c411"
+    )
+    assert row["configured"] is False
+
+
+def test_delete_c411_keeps_label_override(tmp_path):
+    settings = new_settings(tmp_path)
+    settings.update_builtin_source(
+        "c411",
+        {"label": "Mon C411", "base_url": C411_URL, "api_key": C411_KEY},
+    )
+    settings.delete_source("c411")
+    assert settings.get_builtin_override("c411") == {"label": "Mon C411"}
+
+
+def test_same_host_empty_key_keeps_stored_key(tmp_path):
+    settings = new_settings(tmp_path)
+    _configure_c411(settings)
+    settings.update_builtin_source(
+        "c411",
+        {
+            "label": "Autre nom",
+            "base_url": "https://PROWLARR.example.org/2/api",
+            "api_key": "",
+        },
+    )
+    override = settings.get_builtin_override("c411")
+    assert override["api_key"] == C411_KEY
+    assert override["label"] == "Autre nom"
+
+
+def test_host_change_without_new_key_is_refused(tmp_path):
+    settings = new_settings(tmp_path)
+    _configure_c411(settings)
+    with pytest.raises(ValueError, match="nouvel hôte"):
+        settings.update_builtin_source(
+            "c411",
+            {"base_url": "https://autre.example.org/api", "api_key": ""},
+        )
+    override = settings.get_builtin_override("c411")
+    assert override["base_url"] == C411_URL
+    assert override["api_key"] == C411_KEY
+
+
+def test_host_change_with_new_key_is_accepted(tmp_path):
+    settings = new_settings(tmp_path)
+    _configure_c411(settings)
+    settings.update_builtin_source(
+        "c411",
+        {"base_url": "https://autre.example.org/api", "api_key": "newKey123"},
+    )
+    override = settings.get_builtin_override("c411")
+    assert override["base_url"] == "https://autre.example.org/api"
+    assert override["api_key"] == "newKey123"
+
+
+@pytest.mark.parametrize("config", [{"base_url": ""}, {"label": "C411"}])
+def test_cleared_or_absent_url_drops_orphan_key(tmp_path, config):
+    settings = new_settings(tmp_path)
+    _configure_c411(settings)
+    settings.update_builtin_source("c411", {**config, "api_key": ""})
+    assert "api_key" not in settings.get_builtin_override("c411")
+    assert C411_KEY not in (tmp_path / "settings.json").read_text()

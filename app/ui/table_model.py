@@ -1,6 +1,7 @@
 """Modèle des applications avec états communs et repli des icônes."""
 
 from copy import deepcopy
+import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 from PySide6.QtCore import (
@@ -13,9 +14,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QFileIconProvider
 
+from app.core.installation_identity import installation_id
 from app.core.torrentmac_download import validate_url
 from app.core.sparkle import numeric_version
-from app.core.version_utils import _strictly_newer, evaluate_version_state
+from app.core.version_utils import (
+    _strictly_newer,
+    evaluate_version_state,
+    is_strictly_newer,
+)
 from app.ui.icon_loader import LOAD_SIZE, IconLoader
 
 
@@ -26,7 +32,10 @@ def safe_link(value, *, allow_magnet=False) -> str | None:
     """Autorise les liens web et, explicitement, les liens magnet."""
     if not isinstance(value, str) or not value:
         return None
-    if any(character.isspace() for character in value):
+    if any(
+        character.isspace() or unicodedata.category(character) == "Cc"
+        for character in value
+    ):
         return None
 
     try:
@@ -255,6 +264,94 @@ def best_version(entries: list[dict]) -> str | None:
     return best
 
 
+def format_version(version) -> str:
+    """Version affichable avec un « v » unique : « 2.0 » et « v2.0 » → « v2.0 ».
+
+    Les libellés non numériques (« build 200 ») restent tels quels.
+    """
+    text = str(version or "").strip()
+    if not text:
+        return ""
+    if text[0] in "vV" and text[1:2].isdigit():
+        return "v" + text[1:]
+    return "v" + text if text[0].isdigit() else text
+
+
+def same_version(first, second) -> bool:
+    """Égalité normalisée de deux versions (« v2.0 » == « 2.0.0 »)."""
+    def clean(value):
+        text = str(value or "").strip()
+        if text[:1] in ("v", "V") and text[1:2].isdigit():
+            text = text[1:]
+        return text
+
+    left, right = clean(first), clean(second)
+    if not left or not right:
+        return False
+    try:
+        return numeric_version(left) == numeric_version(right)
+    except ValueError:
+        return left.casefold() == right.casefold()
+
+
+def source_button_text(best: dict) -> str:
+    """Libellé du bouton source compact : « NomDuSite · vX.Y.Z »."""
+    version = format_version(best.get("version"))
+    label = str(best.get("label") or "")
+    return f"{label} · {version}" if version else label
+
+
+def source_menu_entries(row: dict) -> list[dict]:
+    """Entrées ordonnées du menu du bouton source (vue compacte).
+
+    `open` : ouvrir la page de la meilleure source puis celles des autres
+    sources ; seules les entrées dont l'URL passe `safe_link` (web http/https
+    sûr) sont proposées ; `separator` ; `hide` : ignorer les mises à jour de
+    l'application (toujours présent). Entrées « others » invalides ignorées.
+    """
+    entries: list[dict] = []
+    best = row.get("best_update")
+    if isinstance(best, dict) and best:
+        url = safe_link(best.get("url"))
+        if url:
+            entries.append({
+                "kind": "open",
+                "label": f"Ouvrir la page de {source_button_text(best)}",
+                "url": url,
+                "is_torrent": bool(best.get("is_torrent")),
+            })
+        others = best.get("others")
+        for other in others if isinstance(others, (list, tuple)) else ():
+            if not isinstance(other, dict):
+                continue
+            url = safe_link(other.get("url"))
+            if url:
+                entries.append({
+                    "kind": "open",
+                    "label": source_button_text(other),
+                    "url": url,
+                    "is_torrent": bool(other.get("is_torrent")),
+                })
+    if entries:
+        entries.append({"kind": "separator"})
+    entries.append({"kind": "hide", "label": "Ignorer les mises à jour"})
+    return entries
+
+
+def compact_update_visible(row: dict) -> bool:
+    """Le bouton « Mettre à jour » de la vue compacte est-il proposé ?
+
+    Seulement si l'action est active ET que la version TorrentMac égale la
+    meilleure version affichée par le bouton source (comparaison normalisée) :
+    le bouton ne doit jamais suggérer une version différente.
+    """
+    action = row.get("update_action") or {}
+    best = row.get("best_update")
+    if not (action.get("enabled") and best):
+        return False
+    return same_version(action.get("version"), best.get("version"))
+
+
 def torrent_links(row: dict) -> list[dict]:
     """Conserve l'API historique de collecte des liens torrent."""
     links = []
@@ -315,6 +412,41 @@ def torrentmac_action_links(row: dict) -> list[dict]:
     return valid
 
 
+def update_action(view: dict, has_update: bool, links: list) -> dict:
+    """Décide si le bouton « Mettre à jour » est actif pour une ligne.
+
+    Actif seulement si une mise à jour est détectée, qu'un torrent
+    TorrentMac valide existe et que la version TorrentMac est strictement
+    supérieure à la version installée. `reason` explique l'état inactif.
+    """
+    providers = view.get("by_provider")
+    data = providers.get("torrentmac") if isinstance(providers, dict) else None
+    data = data if isinstance(data, dict) else {}
+    version = data.get("latest_version")
+    version = str(version) if version else None
+    page_url = safe_link(data.get("update_url"))
+
+    if not links:
+        enabled, reason = False, "Aucun torrent TorrentMac identifié"
+    elif not has_update:
+        enabled, reason = False, "Application à jour"
+    elif not (version and is_strictly_newer(version, view.get("version"))):
+        enabled, reason = (
+            False,
+            "La version TorrentMac n'est pas supérieure à la version "
+            "installée",
+        )
+    else:
+        enabled, reason = True, ""
+
+    return {
+        "enabled": enabled,
+        "reason": reason,
+        "page_url": page_url,
+        "version": version,
+    }
+
+
 class ApplicationTableModel(QAbstractTableModel):
     BASE_HEADERS = ["", "Application", "Version installée"]
     OFFICIAL_HEADER = "Version officielle"
@@ -351,7 +483,7 @@ class ApplicationTableModel(QAbstractTableModel):
         return (
             self.BASE_HEADERS
             + self.provider_columns
-            + [self.OFFICIAL_HEADER, "Téléchargements"]
+            + [self.OFFICIAL_HEADER, "Mise à jour"]
         )
 
     def set_provider_columns(self, providers):
@@ -467,6 +599,9 @@ class ApplicationTableModel(QAbstractTableModel):
         if state["status"] == "conflict":
             row["official_display"] = "Sources contradictoires"
         row["torrent_links"] = torrentmac_action_links(view)
+        row["update_action"] = update_action(
+            view, state["has_update"], row["torrent_links"]
+        )
         return row
 
     def icon_pixmap(self, row) -> QPixmap | None:
@@ -535,7 +670,7 @@ class ApplicationTableModel(QAbstractTableModel):
         if section == self.official_column:
             return self.OFFICIAL_HEADER
         if section == self.torrent_column:
-            return "Téléchargements"
+            return "Mise à jour"
         provider = self.provider_columns[section - len(self.BASE_HEADERS)]
         return self.provider_labels.get(provider) or (
             self._provider_display_name(provider)
@@ -591,11 +726,14 @@ class ApplicationTableModel(QAbstractTableModel):
                     cell["clickable"],
                 )
             if column == self.torrent_column:
-                return (
-                    "Télécharger et ouvrir le fichier torrent de TorrentMac"
-                    if row["torrent_links"]
-                    else "Aucun torrent TorrentMac identifié"
-                )
+                action = row["update_action"]
+                if action["enabled"]:
+                    return (
+                        f"Mettre à jour {row.get('display_name', '')} vers "
+                        f"{action['version']} (TorrentMac, aria2) — remplace "
+                        "l'application existante"
+                    )
+                return action["reason"]
 
         if role == Qt.DecorationRole and column == 0:
             pixmap = self.icon_pixmap(row)
@@ -614,15 +752,30 @@ class ApplicationTableModel(QAbstractTableModel):
                     **deepcopy(row["official_display_result"]),
                 }
             if column == self.torrent_column:
+                action = row["update_action"]
                 return {
                     "kind": "torrent_downloads",
                     "links": deepcopy(row["torrent_links"]),
+                    "can_update": action["enabled"],
+                    "reason": action["reason"],
+                    "version": action["version"],
+                    "installation_id": self._row_installation_id(row),
                 }
             if is_provider:
                 return self._provider_cell_data(
                     row, self.provider_columns[provider_index]
                 )
         return None
+
+    @staticmethod
+    def _row_installation_id(row) -> str | None:
+        key = row.get("installation_id")
+        if key:
+            return key
+        try:
+            return installation_id(row)
+        except ValueError:
+            return None
 
     def _provider_cell_data(self, row, provider):
         row = active_view(row)
@@ -654,6 +807,14 @@ class ApplicationTableModel(QAbstractTableModel):
         )
         self.rows.extend(prepared)
         self.endInsertRows()
+
+    def remove_row(self, row_index):
+        """Supprime une ligne (ex. placeholder d'un scan interrompu)."""
+        if not 0 <= row_index < len(self.rows):
+            return
+        self.beginRemoveRows(QModelIndex(), row_index, row_index)
+        del self.rows[row_index]
+        self.endRemoveRows()
 
     def reset(self):
         self.beginResetModel()

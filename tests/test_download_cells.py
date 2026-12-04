@@ -57,7 +57,7 @@ def test_download_column_is_last():
     assert model.torrent_column == model.columnCount() - 1
     assert model.headerData(
         model.torrent_column, Qt.Horizontal
-    ) == "Téléchargements"
+    ) == "Mise à jour"
 
 
 def test_unknown_version_diagnostic_is_not_shown_under_name():

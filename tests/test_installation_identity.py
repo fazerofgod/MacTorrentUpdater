@@ -138,3 +138,56 @@ def test_update_worker_does_not_mutate_ui_rows(tmp_path: Path) -> None:
 
     assert rows == before
     assert len(cache.load()) == 2
+
+
+class BadRowScanner:
+    """Un enregistrement sans chemin parmi des lignes valides."""
+
+    def __init__(self, rows, bad):
+        self.rows, self.bad = rows, bad
+
+    def scan_apps(self):
+        result = {installation_id(row): deepcopy(row) for row in self.rows}
+        result["broken"] = deepcopy(self.bad)
+        return result
+
+
+@pytest.mark.parametrize(
+    "bad", [{"name": "Cassée"}, {"name": "Relative", "path": "x.app"}]
+)
+def test_scan_worker_survives_an_unidentifiable_row(
+    tmp_path: Path, bad: dict
+) -> None:
+    rows = rows_for(tmp_path)
+    cache = CacheManager(str(tmp_path / "cache.json"))
+    scraper = FakeScraper()
+    worker = ScanWorker(BadRowScanner(rows, bad), scraper, cache)
+    progress, items, logs, finished = [], [], [], []
+    worker.progress.connect(lambda *a: progress.append(a))
+    worker.item_done.connect(items.append)
+    worker.log.connect(logs.append)
+    worker.done.connect(finished.append)
+
+    worker.run()
+
+    assert len(items) == 2 and len(finished[0]) == 2  # lignes valides intactes
+    assert len(scraper.calls) == 2
+    assert set(cache.load()) == {installation_id(row) for row in rows}
+    assert progress[-1][0] == "Scan terminé"
+    assert any(e.level == "WARN" and "ignorée" in e.message for e in logs)
+    # la ligne ignorée est tout de même comptée : la barre atteint 100 %
+    counted = [a for a in progress if "ignorée" in a[0]]
+    assert counted and counted[-1][2] == 3 and counted[-1][1] == 100
+
+
+def test_scan_worker_with_only_bad_rows_still_finishes(tmp_path: Path) -> None:
+    cache = CacheManager(str(tmp_path / "cache.json"))
+    worker = ScanWorker(BadRowScanner([], {"name": "Cassée"}), FakeScraper(), cache)
+    progress, finished = [], []
+    worker.progress.connect(lambda *a: progress.append(a))
+    worker.done.connect(finished.append)
+
+    worker.run()
+
+    assert finished == [[]]
+    assert progress[-1][0] == "Scan terminé"

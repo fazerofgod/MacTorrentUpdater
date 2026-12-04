@@ -66,10 +66,11 @@ class TableController:
         if not name:
             return
 
-        self.window.log_panel.append(f"[ROW UPDATE] début : {name}")
+        self.window._log("INFO", "début", app=name, stage="ligne")
 
         try:
-            key = installation_id(row)
+            # Le champ `installation_id` prime (lignes `search:` sans chemin).
+            key = row.get("installation_id") or installation_id(row)
             found = self.window.scraper.search(name)
             if not isinstance(found, dict):
                 return
@@ -94,12 +95,10 @@ class TableController:
 
             self.window.model.update_row(source_row, updated)
             self.window._update_update_only_action_text()
-            self.window.log_panel.append(
-                f"[ROW UPDATE] terminé : {name}"
-            )
+            self.window._log("INFO", "terminé", app=name, stage="ligne")
 
         except Exception:
             logging.exception("Échec de mise à jour de %s", name)
-            self.window.log_panel.append(
-                f"[ROW UPDATE] échec : {name}, consulter les logs"
+            self.window._log(
+                "ERROR", "échec, consulter les logs", app=name, stage="ligne"
             )

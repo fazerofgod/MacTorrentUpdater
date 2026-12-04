@@ -18,6 +18,7 @@ class MacAppDownloadProvider(BaseProvider):
 
     name = "macappdownload"
     label = "MacAppDownload"
+    supports_free_search = True
     search_path = "/search/?q={query}"
     default_structure = {
         "item_xpath": f"//ul[{_has_class('index')}]/li[{_has_class('row')}]",

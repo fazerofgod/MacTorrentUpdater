@@ -28,6 +28,15 @@ ACCENT = "#4F46E5"
 ACCENT_STRONG = "#4338CA"
 ACCENT_TINT = "#E0E7FF"
 ACCENT_FG = "#FFFFFF"      # texte sur ACCENT
+
+# Ligne en cours d'analyse : fond (prioritaire sur sélection et survol) et
+# barre de chargement animée dessinée à la place du séparateur.
+# Même vert que la barre de progression globale (QProgressBar).
+PROGRESS_FILL = "#059669"
+PROGRESS_TRACK = "#A7F3D0"
+BG_ACTIVE_ROW = "#ECFDF5"
+ACTIVE_BAR = PROGRESS_FILL
+ACTIVE_BAR_TRACK = PROGRESS_TRACK
 WARNING = "#B45309"
 SUCCESS = "#047857"
 DANGER = "#B91C1C"
@@ -35,9 +44,30 @@ SEPARATOR = "#E5E7EB"
 BORDER = "#E5E7EB"
 BORDER_STRONG = "#D1D5DB"
 
-# Téléchargement (bouton de la colonne torrent)
-DOWNLOAD_BG = "#EEF2FF"
-DOWNLOAD_FG = "#4F46E5"
+# Mise à jour (bouton de la dernière colonne)
+UPDATE_BG = "#EEF2FF"
+UPDATE_FG = "#4F46E5"
+# Pilule verte affichée pendant la mise à jour (deux lignes : %, étape).
+UPDATE_ACTIVE_BG = "#047857"
+UPDATE_ACTIVE_FG = "#FFFFFF"
+# Pilule rouge « Échec » affichée brièvement quand une installation échoue.
+UPDATE_ERROR_BG = "#B91C1C"
+UPDATE_ERROR_FG = "#FFFFFF"
+
+# Bouton scindé « Source » de la vue compacte (zone principale + chevron).
+SOURCE_BUTTON_BG = "#E0E7FF"
+SOURCE_BUTTON_FG = "#3730A3"
+SOURCE_BUTTON_DIVIDER = "#C7D2FE"
+SOURCE_BUTTON_DISABLED_BG = "#F4F4F5"   # zone principale sans lien
+SOURCE_BUTTON_DISABLED_FG = "#5B6577"
+
+# Journal des opérations : couleurs par type de ligne (fond BG_RAISED).
+LOG_TIME = "#64748B"
+LOG_DEBUG = "#6B7280"
+LOG_INFO = "#1E293B"
+LOG_WARN = "#B45309"
+LOG_ERROR = "#B91C1C"
+LOG_STAGE = "#4338CA"
 
 # Icônes d'applications / de sources : pastille de repli
 PLACEHOLDER_BG = "#EEF2FF"
@@ -88,6 +118,7 @@ FONT_TITLE_PX = 14
 FONT_BODY_PX = 13
 FONT_SECONDARY_PX = 12
 FONT_HEADER_PX = 11
+FONT_CAPTION_PX = 10
 
 # Rayons (px) : seules valeurs autorisées pour les angles arrondis
 RADIUS_SM = 6
@@ -104,16 +135,19 @@ SPACE_XL = 24
 # Géométrie du tableau : source unique des hauteurs de ligne
 ROW_HEIGHT = 72
 COMPACT_ROW_HEIGHT = 56
-# Grille de la vue compacte : largeurs des colonnes fixes (le nom prend le reste)
+# Grille de la vue compacte : largeurs des colonnes fixes (le nom prend le
+# reste). La source est un bouton scindé : zone principale + chevron.
 COMPACT_COL_INSTALLED = 104
-COMPACT_COL_AVAILABLE = 112
-COMPACT_COL_SOURCE = 280
+COMPACT_COL_SOURCE = 248
+COMPACT_COL_UPDATE = 112
+COMPACT_SOURCE_ARROW_WIDTH = 28
+# Hauteur de la zone « mise à jour » (pilule verte à deux lignes comprise)
+COMPACT_UPDATE_ZONE_HEIGHT = 40
 # Largeurs minimales quand la fenêtre se rétrécit (puis élision du texte)
 COMPACT_NAME_MIN = 160
 COMPACT_MIN_INSTALLED = 60
-COMPACT_MIN_AVAILABLE = 68
-COMPACT_MIN_SOURCE = 96
-COMPACT_MIN_HIDE = 96
+COMPACT_MIN_SOURCE = 120
+COMPACT_MIN_UPDATE = 96
 BADGE_HEIGHT = 28
 APP_ICON_SIZE = 32
 # Boutons icônes : un seul glyphe (ICON_SIZE) et un seul carré (36 px, la

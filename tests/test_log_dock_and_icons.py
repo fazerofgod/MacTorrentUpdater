@@ -71,6 +71,7 @@ def test_dock_features_and_title_bar(make_window):
     bar = dock.titleBarWidget()
     assert bar is win.log_title_bar
     assert {b.toolTip() for b in bar.findChildren(QToolButton)} == {
+        "Copier le journal",
         "Effacer le journal",
         "Détacher le journal",
     }
@@ -217,7 +218,7 @@ def test_compact_grid_keeps_name_column(width):
     rect = QRect(0, 0, width, theme.COMPACT_ROW_HEIGHT)
     grid = compact_grid(rect, QFont())
     assert grid["name"].width() >= theme.COMPACT_NAME_MIN
-    order = ["icon", "name", "installed", "available", "source", "hide"]
+    order = ["icon", "name", "installed", "source", "update"]
     for left, right in zip(order, order[1:]):
         assert grid[left].right() < grid[right].left()
     for zone in grid.values():

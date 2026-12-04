@@ -4,10 +4,18 @@ import logging
 import re
 import threading
 import unicodedata
-from urllib.parse import quote_plus, urljoin, urlsplit
+import weakref
+from urllib.parse import (
+    parse_qs,
+    quote_plus,
+    urldefrag,
+    urljoin,
+    urlsplit,
+)
 
 import requests
 from lxml import etree
+from requests.adapters import HTTPAdapter
 
 from app.core.http_utils import BROWSER_HEADERS, bounded_get, parse_html
 from app.core.query_template import PLACEHOLDER
@@ -157,6 +165,23 @@ HTML_EDITABLE_FIELDS = frozenset(
 )
 
 
+class FreeSearchError(Exception):
+    """Échec d'une recherche libre ; `reason` est sûr à afficher (sans URL)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _safe_reason(exc: Exception) -> str:
+    """Motif court sans URL ni message d'origine."""
+    if isinstance(exc, requests.HTTPError):
+        status = getattr(exc.response, "status_code", None)
+        if isinstance(status, int):
+            return f"HTTP {status}"
+    return type(exc).__name__
+
+
 def _hosts_of(url: str) -> set[str]:
     host = urlsplit(url).hostname or ""
     plain_host = host.removeprefix("www.")
@@ -183,6 +208,11 @@ class BaseProvider:
     editable_fields = HTML_EDITABLE_FIELDS
     # Structure par défaut (item_xpath, name_xpath, ...) ; jamais mutée.
     default_structure: dict = {}
+    # Recherche libre (mode Search) : contrat optionnel, voir search_results.
+    supports_free_search = False
+    # Faux tant qu'une source à configurer (URL, clé) ne l'est pas : elle est
+    # alors exclue de build_providers et n'effectue aucun appel réseau.
+    is_configured = True
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -191,8 +221,50 @@ class BaseProvider:
         self.structure = dict(self.default_structure)
         self._local = threading.local()
 
-        self.session = requests.Session()
-        self.session.headers.update(BROWSER_HEADERS)
+        # Une session par thread (requests.Session n'est pas garanti sûr
+        # entre threads) ; `session = x` impose une session à tous.
+        self._session_local = threading.local()
+        self._session_override = None
+        self._sessions = weakref.WeakSet()
+        self._sessions_lock = threading.Lock()
+
+    @staticmethod
+    def _new_session() -> requests.Session:
+        session = requests.Session()
+        session.headers.update(BROWSER_HEADERS)
+        adapter = HTTPAdapter(pool_maxsize=16)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        return session
+
+    @property
+    def session(self):
+        """Session HTTP du thread courant (créée à la demande)."""
+        if self._session_override is not None:
+            return self._session_override
+        session = getattr(self._session_local, "session", None)
+        if session is None:
+            session = self._new_session()
+            self._session_local.session = session
+            with self._sessions_lock:
+                self._sessions.add(session)
+        return session
+
+    @session.setter
+    def session(self, value) -> None:
+        self._session_override = value
+
+    def close_sessions(self) -> None:
+        """Ferme les sessions créées par les threads (pas une session imposée)."""
+        with self._sessions_lock:
+            sessions = list(self._sessions)
+            self._sessions.clear()
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:  # pragma: no cover - fermeture best effort
+                logging.debug("[%s] Fermeture de session", self.name)
+        self._session_local = threading.local()
 
     @property
     def search_template(self) -> str:
@@ -343,6 +415,35 @@ class BaseProvider:
             return None
         return candidate["version"]
 
+    def _single_result_candidate(
+        self, content: bytes, final_url: str, search_url: str, query: str
+    ) -> dict | None:
+        """Candidat issu d'une redirection vers la page d'une application.
+
+        WordPress redirige vers l'article quand la recherche n'a qu'un
+        résultat. Conservateur : None sans redirection, si l'URL finale est
+        encore une recherche, ou si le H1 ne désigne pas exactement le
+        produit demandé (le flux de sélection habituel reprend alors).
+        """
+        if final_url == search_url:
+            return None
+        parts = urlsplit(final_url)
+        if not parts.path.strip("/") or "s" in parse_qs(parts.query):
+            return None
+
+        headings = self._parse(content).xpath(self.detail_title_xpath)
+        if not headings:
+            return None
+        title = " ".join(headings[0].text_content().split())
+        if not title:
+            return None
+        version = match_title(
+            title, query, allow_v_prefix=bool(self.structure)
+        )
+        if version is None:
+            return None
+        return {"title": title, "version": version, "url": final_url}
+
     def _search_verified(self, app_name: str) -> dict:
         """Sélectionne un résultat puis contrôle le titre de sa page."""
         query = " ".join(app_name.split())
@@ -353,8 +454,18 @@ class BaseProvider:
         logging.info("[%s] Recherche : %s", self.name, query)
 
         try:
-            if self.structure:
-                content, final_url = self._get_page_final(search_url)
+            content, final_url = self._get_page_final(search_url)
+            candidate = self._single_result_candidate(
+                content, final_url, search_url, query
+            )
+            redirected = candidate is not None
+            if redirected:
+                logging.info(
+                    "[%s] Redirection directe vers la page de %s",
+                    self.name,
+                    query,
+                )
+            elif self.structure:
                 tree = self._parse(content)
                 from app.core.providers.custom_structure import (
                     select_from_structure,
@@ -368,7 +479,7 @@ class BaseProvider:
                     self._validate_page_url,
                 )
             else:
-                tree = self._parse(self._get_page(search_url))
+                tree = self._parse(content)
                 candidate = select_candidate(
                     tree.xpath(self.search_xpath),
                     query,
@@ -383,7 +494,8 @@ class BaseProvider:
                 )
                 return self._empty_result()
 
-            content = self._get_page(candidate["url"])
+            if not redirected:
+                content = self._get_page(candidate["url"])
             detail = self._parse(content)
             detail_version = self._check_detail_title(
                 detail, candidate, query
@@ -432,3 +544,165 @@ class BaseProvider:
 
     def search(self, app_name: str) -> dict:
         raise NotImplementedError("Provider must implement search()")
+
+    def search_results(self, query: str, limit: int = 20) -> list[dict]:
+        """Recherche libre : résultats bruts, sans vérification de produit.
+
+        Contrat optionnel (supports_free_search = True). Chaque résultat :
+        {provider, title, version ('' si inconnue), page_url, torrent_url,
+        downloads: [{label, url, kind}], size, seeders, published, guid}.
+        Implémentation HTML par défaut (une seule requête, aucune page
+        détail) pour les providers qui activent supports_free_search sans
+        la surcharger ; sinon NotImplementedError. Les échecs réseau ou de
+        lecture lèvent FreeSearchError (motif assaini, sans URL).
+        """
+        if not self.supports_free_search:
+            raise NotImplementedError("Free search is not supported")
+        query = " ".join((query or "").split())
+        if not query:
+            return []
+        limit = max(1, int(limit))
+        try:
+            candidates = self._list_candidates(query, limit)
+        except (
+            requests.RequestException,
+            ValueError,
+            etree.LxmlError,
+        ) as exc:
+            reason = _safe_reason(exc)
+            logging.warning(
+                "[%s] Recherche libre non exploitable pour %s (%s)",
+                self.name,
+                query,
+                reason,
+            )
+            raise FreeSearchError(reason) from None
+        return [self._free_hit(candidate) for candidate in candidates]
+
+    def _free_hit(self, candidate: dict) -> dict:
+        downloads = list(candidate.get("downloads") or [])
+        torrent_url = next(
+            (e["url"] for e in downloads if e.get("kind") == "torrent"),
+            None,
+        )
+        return {
+            "provider": self.name,
+            "title": candidate["title"],
+            "version": candidate.get("version") or "",
+            "page_url": candidate["url"],
+            "torrent_url": torrent_url,
+            "downloads": downloads,
+            "size": None,
+            "seeders": None,
+            "published": "",
+            "guid": candidate["url"],
+        }
+
+    @staticmethod
+    def _title_version(title: str) -> str:
+        parsed = TITLE_PATTERN_V.fullmatch(title)
+        return parsed["version"] if parsed else ""
+
+    def _article_candidate(
+        self, content: bytes, final_url: str, search_url: str
+    ) -> dict | None:
+        """Candidat unique si la recherche a redirigé vers un article.
+
+        None sans redirection, si l'URL finale est encore une recherche
+        (?s= / ?q=), est vide, hors provider, ou sans H1 lisible. La page
+        étant déjà chargée, ses liens de téléchargement sont lus sans
+        requête supplémentaire.
+        """
+        if final_url == search_url:
+            return None
+        parts = urlsplit(final_url)
+        if not parts.path.strip("/"):
+            return None
+        params = parse_qs(parts.query)
+        if "s" in params or "q" in params:
+            return None
+        try:
+            self._validate_page_url(final_url)
+        except ValueError:
+            return None
+        tree = self._parse(content)
+        headings = tree.xpath(self.detail_title_xpath)
+        title = (
+            " ".join(headings[0].text_content().split()) if headings else ""
+        )
+        if not title:
+            return None
+        try:
+            downloads = self._extract_downloads(content)
+        except (NotImplementedError, ValueError, etree.LxmlError):
+            downloads = []
+        return {
+            "title": title,
+            "version": self._title_version(title),
+            "url": final_url,
+            "downloads": downloads,
+        }
+
+    def _list_candidates(self, query: str, limit: int) -> list[dict]:
+        """Tous les résultats listés par la page de recherche (une requête).
+
+        Sans filtre de produit (texte libre), dédoublonnés par URL, bornés
+        par `limit`, liens validés par l'hôte du provider. Une redirection
+        directe vers un article donne exactement un résultat. Retourne
+        [{title, version, url, downloads}].
+        """
+        search_url = self.search_url(query)
+        logging.info("[%s] Recherche libre : %s", self.name, query)
+        content, final_url = self._get_page_final(search_url)
+
+        article = self._article_candidate(content, final_url, search_url)
+        if article is not None:
+            return [article]
+
+        tree = self._parse(content)
+        rows = []
+        if self.structure:
+            from app.core.providers.custom_structure import extract_blocks
+
+            for row in extract_blocks(
+                tree, self.structure, final_url, self._validate_page_url
+            ):
+                title = row["name"]
+                version = row["version"] or self._title_version(title)
+                if row["version"] and row["version"] not in title:
+                    title = f"{title} {row['version']}"
+                rows.append((title, version, row["url"]))
+        else:
+            nodes = tree.xpath(self.search_xpath) if self.search_xpath else []
+            for node in nodes if isinstance(nodes, list) else []:
+                if not hasattr(node, "text_content") or not hasattr(
+                    node, "get"
+                ):
+                    continue
+                title = " ".join(node.text_content().split())
+                url = urljoin(final_url, node.get("href") or "")
+                if title:
+                    rows.append((title, self._title_version(title), url))
+
+        candidates = []
+        seen = set()
+        for title, version, url in rows:
+            url = urldefrag(url)[0]
+            try:
+                self._validate_page_url(url)
+            except ValueError:
+                continue
+            if url in seen:
+                continue
+            seen.add(url)
+            candidates.append(
+                {
+                    "title": title,
+                    "version": version,
+                    "url": url,
+                    "downloads": [],
+                }
+            )
+            if len(candidates) >= limit:
+                break
+        return candidates

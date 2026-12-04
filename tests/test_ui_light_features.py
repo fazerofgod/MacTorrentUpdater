@@ -13,7 +13,7 @@ from app.core.settings_manager import SettingsManager
 from app.ui import icon_loader as il
 from app.ui import main_window as mw
 from app.ui import workers
-from app.ui.compact_grid import compact_grid, compact_source_layout
+from app.ui.compact_grid import compact_grid
 from app.ui.provider_cell_delegate import ProviderCellDelegate
 from app.ui.table_model import ApplicationTableModel
 
@@ -364,13 +364,12 @@ def test_hit_testing_with_icon_offset(make_window):
     crect = QRect(0, 0, 1000, 56)
     grid = compact_grid(crect, font)
     best = win.model.rows[0]["best_update"]
-    pill = compact_source_layout(grid["source"], font, best)["pill"]
-    assert delegate.hit_action(index, crect, pill.center(), font) == (
-        "link", best["url"]
-    )
     assert delegate.hit_action(
-        index, crect, grid["available"].center(), font
+        index, crect, grid["source_main"].center(), font
     ) == ("link", best["url"])
+    assert delegate.hit_action(
+        index, crect, grid["source_arrow"].center(), font
+    ) == ("source_menu", None)
     assert delegate.hit_action(
         index, crect, grid["installed"].center(), font
     )[0] is None

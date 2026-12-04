@@ -4,8 +4,16 @@ import subprocess
 
 
 class AboutHandler:
-    def __init__(self, log_panel):
+    def __init__(self, log_panel, log=None):
+        """`log(level, message, stage=...)` : journal structuré (optionnel)."""
         self.log_panel = log_panel
+        self._log = log
+
+    def _emit(self, level: str, message: str) -> None:
+        if self._log is not None:
+            self._log(level, message, stage="fallback")
+        else:
+            self.log_panel.append(f"[FALLBACK] {message}")
 
     def try_open_about_only(self, app_name: str) -> bool:
         if not app_name:
@@ -42,7 +50,7 @@ class AboutHandler:
                 subprocess.run(["open", app_path], check=False)
             else:
                 subprocess.run(["open", "-a", app_name], check=False)
-            self.log_panel.append(f"[FALLBACK] App ouverte: {app_name or app_path}")
+            self._emit("INFO", f"App ouverte: {app_name or app_path}")
         except Exception as exc:
             logging.exception("Erreur fallback open app: %s", exc)
-            self.log_panel.append(f"[FALLBACK] erreur ouverture app: {exc}")
+            self._emit("ERROR", f"erreur ouverture app: {exc}")

@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QApplication
 
 from app.core.settings_manager import SettingsManager
 from app.ui import main_window as mw
-from app.ui.compact_grid import compact_grid
+from app.ui import theme
+from app.ui.compact_grid import HEADER_LABELS, compact_grid
 
 
 @pytest.fixture(scope="module")
@@ -184,14 +185,107 @@ def test_smoke_toggle_and_paint(window):
     assert not window.table.grab().isNull()
 
 
-def test_compact_grid_is_deterministic_and_ordered():
-    rect = QRect(0, 0, 1000, 56)
+ZONES = ["icon", "name", "installed", "source", "update"]
+
+
+@pytest.mark.parametrize("width", [560, 700, 1000, 1600])
+def test_compact_grid_is_deterministic_and_ordered(width):
+    rect = QRect(0, 0, width, 56)
     first = compact_grid(rect, QFont())
     assert first == compact_grid(rect, QFont())
-    order = ["icon", "name", "installed", "available", "source", "hide"]
-    for left, right in zip(order, order[1:]):
+    # Ordre gauche -> droite, sans recouvrement, tout dans la cellule.
+    for left, right in zip(ZONES, ZONES[1:]):
         assert first[left].right() < first[right].left()
     for zone in first.values():
         assert rect.contains(zone)
-    narrow = compact_grid(QRect(0, 0, 300, 56), QFont())
+        assert zone.width() > 0
+    assert first["name"].width() >= theme.COMPACT_NAME_MIN
+
+
+def test_compact_grid_has_no_hide_nor_available_zone():
+    grid = compact_grid(QRect(0, 0, 1000, 56), QFont())
+    assert set(grid) == {
+        "icon", "name", "installed", "source", "update",
+        "source_main", "source_arrow",
+    }
+    assert "hide" not in grid and "available" not in grid
+
+
+def test_compact_grid_source_is_split_in_main_and_arrow():
+    grid = compact_grid(QRect(0, 0, 1000, 56), QFont())
+    source, main, arrow = (
+        grid["source"], grid["source_main"], grid["source_arrow"]
+    )
+    assert main.left() == source.left() and arrow.right() == source.right()
+    assert main.right() + 1 == arrow.left()  # jointifs, sans recouvrement
+    assert arrow.width() == theme.COMPACT_SOURCE_ARROW_WIDTH
+    assert main.width() + arrow.width() == source.width()
+    assert source.width() == theme.COMPACT_COL_SOURCE
+    assert grid["installed"].width() == theme.COMPACT_COL_INSTALLED
+    assert grid["update"].width() == theme.COMPACT_COL_UPDATE
+
+
+def test_compact_grid_name_shrinks_first_then_columns_to_minimum():
+    wide = compact_grid(QRect(0, 0, 1000, 56), QFont())
+    mid = compact_grid(QRect(0, 0, 600, 56), QFont())
+    assert mid["name"].width() < wide["name"].width()
+    assert mid["name"].width() >= theme.COMPACT_NAME_MIN
+    assert mid["source"].width() >= theme.COMPACT_MIN_SOURCE
+    assert mid["installed"].width() >= theme.COMPACT_MIN_INSTALLED
+    assert mid["update"].width() >= theme.COMPACT_MIN_UPDATE
+    # À la limite : colonnes au minimum, nom au minimum.
+    limit = 6 * theme.SPACE_MD + theme.APP_ICON_SIZE + theme.COMPACT_NAME_MIN + (
+        theme.COMPACT_MIN_INSTALLED + theme.COMPACT_MIN_SOURCE
+        + theme.COMPACT_MIN_UPDATE
+    )
+    tight = compact_grid(QRect(0, 0, limit, 56), QFont())
+    assert tight["name"].width() == theme.COMPACT_NAME_MIN
+    assert tight["source"].width() == theme.COMPACT_MIN_SOURCE
+    assert tight["update"].width() == theme.COMPACT_MIN_UPDATE
+
+
+def test_compact_grid_very_narrow_stays_inside_the_cell():
+    rect = QRect(0, 0, 300, 56)
+    narrow = compact_grid(rect, QFont())
     assert narrow["name"].width() == 0
+    for key in ("icon", "installed", "source", "update"):
+        assert rect.contains(narrow[key])
+    for left, right in zip(ZONES[2:], ZONES[3:]):
+        assert narrow[left].right() < narrow[right].left()
+
+
+def test_compact_grid_follows_the_cell_origin():
+    base = compact_grid(QRect(0, 0, 900, 56), QFont())
+    shifted = compact_grid(QRect(40, 100, 900, 56), QFont())
+    for key, zone in base.items():
+        assert shifted[key] == zone.translated(40, 100)
+
+
+def test_update_zone_fits_the_two_line_pill():
+    grid = compact_grid(QRect(0, 0, 900, theme.COMPACT_ROW_HEIGHT), QFont())
+    assert grid["update"].height() == theme.COMPACT_UPDATE_ZONE_HEIGHT
+    assert abs(grid["update"].center().y() - theme.COMPACT_ROW_HEIGHT // 2) <= 1
+
+
+def test_header_labels_follow_the_grid_keys():
+    keys = [key for key, _ in HEADER_LABELS]
+    assert keys == ["name", "installed", "source", "update"]
+    assert dict(HEADER_LABELS) == {
+        "name": "Application",
+        "installed": "Installée",
+        "source": "Source disponible",
+        "update": "Action",
+    }
+    grid = compact_grid(QRect(0, 0, 900, 56), QFont())
+    assert all(key in grid for key in keys)
+    # Colonnes de l'en-tête dans l'ordre de la grille.
+    lefts = [grid[key].left() for key in keys]
+    assert lefts == sorted(lefts)
+
+
+def test_header_paints_in_compact_mode(window):
+    window.show()
+    window.set_view_mode("compact")
+    header = window.table.horizontalHeader()
+    assert header.compact is True
+    assert not header.grab().isNull()

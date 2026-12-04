@@ -323,7 +323,7 @@ def app_stylesheet() -> str:
     }}
 
     QProgressBar {{
-        background: {t.SEPARATOR};
+        background: {t.PROGRESS_TRACK};
         border: none;
         border-radius: {t.RADIUS_SM // 2}px;
         min-height: 6px;
@@ -331,7 +331,7 @@ def app_stylesheet() -> str:
     }}
 
     QProgressBar::chunk {{
-        background: {t.ACCENT};
+        background: {t.PROGRESS_FILL};
         border-radius: {t.RADIUS_SM // 2}px;
     }}
 

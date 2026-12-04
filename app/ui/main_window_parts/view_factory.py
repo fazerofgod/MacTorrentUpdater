@@ -1,20 +1,14 @@
 """Construction de l'interface claire, avec état des sources."""
 
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QAction
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
     QDockWidget,
-    QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
-    QLineEdit,
     QMenu,
-    QProgressBar,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QTableView,
     QToolButton,
@@ -22,9 +16,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ui.compact_grid import CompactGridHeader
 from app.ui.filter_model import ApplicationFilterModel
 from app.ui.main_window_parts.exclusions import ExcludedAppsTableModel
+from app.ui.main_window_parts.gated import GatedLabel, GatedProgressBar
+from app.ui.main_window_parts.results_table import build_results_table
+from app.ui.main_window_parts.search_field import build_search_field
+from app.ui.main_window_parts.segmented import build_segmented
+from app.ui.search_page import SearchPage
 from app.ui.source_status import SourceStatusWidget
 from app.ui import icons, theme
 from app.ui.state_widgets import EmptyStateOverlay, StateLegend
@@ -32,47 +30,36 @@ from app.ui.styles import app_stylesheet
 from app.ui.table_model import ApplicationTableModel
 from app.ui.widgets import LogDockTitleBar, LogPanel
 
+# Choix proposés pour les réglages de parallélisme (menu Options).
+PARALLEL_UPDATES_CHOICES = (1, 2, 3, 4)
+PARALLEL_CHECKS_CHOICES = (1, 2, 4, 6, 8, 12)
+
+
+def _build_choice_menu(window, parent_menu, title, values):
+    """Sous-menu à choix exclusif ; retourne (menu, groupe, {valeur: action})."""
+    menu = QMenu(title, parent_menu)
+    group = QActionGroup(window)
+    group.setExclusive(True)
+    actions = {}
+    for value in values:
+        action = QAction(str(value), window)
+        action.setCheckable(True)
+        group.addAction(action)
+        menu.addAction(action)
+        actions[value] = action
+    return menu, group, actions
+
 
 def build_main_window_ui(window):
     """Construit la vue tout en préservant les contrats des contrôleurs."""
     window.setWindowTitle("MacTorrentUpdaterBeta6")
     window.resize(1380, 850)
 
-    window.table = QTableView()
-    window.table.setHorizontalHeader(
-        CompactGridHeader(Qt.Orientation.Horizontal, window.table)
-    )
     window.model = ApplicationTableModel()
     window.proxy = ApplicationFilterModel(window)
     window.proxy.setSourceModel(window.model)
     window.proxy.set_excluded_apps(window.settings.get_exclusions())
-    window.table.setModel(window.proxy)
-
-    window.table.setSortingEnabled(True)
-    window.table.setAlternatingRowColors(False)
-    window.table.setShowGrid(False)
-    window.table.setSelectionBehavior(
-        QAbstractItemView.SelectionBehavior.SelectRows
-    )
-    window.table.setEditTriggers(
-        QAbstractItemView.EditTrigger.NoEditTriggers
-    )
-    window.table.setIconSize(QSize(theme.APP_ICON_SIZE, theme.APP_ICON_SIZE))
-    window.table.setWordWrap(False)
-    window.table.setVerticalScrollMode(
-        QAbstractItemView.ScrollMode.ScrollPerPixel
-    )
-    window.table.setHorizontalScrollMode(
-        QAbstractItemView.ScrollMode.ScrollPerPixel
-    )
-    window.table.horizontalHeader().setStretchLastSection(True)
-    window.table.verticalHeader().setVisible(False)
-    window.table.verticalHeader().setSectionResizeMode(
-        QHeaderView.ResizeMode.Fixed
-    )
-    window.table.verticalHeader().setDefaultSectionSize(
-        theme.ROW_HEIGHT
-    )
+    window.table = build_results_table(window, window.model, window.proxy)
 
     window.empty_overlay = EmptyStateOverlay(
         "Aucune mise à jour disponible", window.table.viewport()
@@ -116,6 +103,12 @@ def build_main_window_ui(window):
     title.setObjectName("app_title")
     subtitle = QLabel("Beta6 · Inventaire et recherche de mises à jour")
     subtitle.setObjectName("muted")
+
+    # Le titre cède la place aux commandes quand la fenêtre est étroite
+    # (bascule Updates/Search comprise) : sans cela la largeur minimale de la
+    # fenêtre grandit et rogne le panneau de journal.
+    title.setMinimumWidth(1)
+    subtitle.setMinimumWidth(1)
 
     heading = QVBoxLayout()
     heading.setSpacing(theme.SPACE_XS)
@@ -164,6 +157,11 @@ def build_main_window_ui(window):
     window.action_clear_cache = QAction(
         "Vider le cache et relancer", window
     )
+    window.action_install_aria2 = QAction("Installer aria2", window)
+    window.action_install_aria2.setToolTip(
+        "Installe aria2 via Homebrew (nécessaire aux mises à jour "
+        "automatiques)"
+    )
 
     window.actions_menu.addAction(window.action_refresh)
     window.actions_menu.addAction(window.action_check_updates)
@@ -175,9 +173,29 @@ def build_main_window_ui(window):
     window.actions_menu.addAction(window.action_open_links_at_download)
     window.actions_menu.addAction(window.action_launch_app_on_title_click)
     window.actions_menu.addSeparator()
+    (
+        window.parallel_updates_menu,
+        window.parallel_updates_group,
+        window.parallel_updates_actions,
+    ) = _build_choice_menu(
+        window, window.actions_menu,
+        "Mises à jour simultanées", PARALLEL_UPDATES_CHOICES,
+    )
+    (
+        window.parallel_checks_menu,
+        window.parallel_checks_group,
+        window.parallel_checks_actions,
+    ) = _build_choice_menu(
+        window, window.actions_menu,
+        "Vérifications simultanées", PARALLEL_CHECKS_CHOICES,
+    )
+    window.actions_menu.addMenu(window.parallel_updates_menu)
+    window.actions_menu.addMenu(window.parallel_checks_menu)
+    window.actions_menu.addSeparator()
     window.actions_menu.addAction(window.action_manage_sources)
     window.actions_menu.addAction(window.action_show_excluded)
     window.actions_menu.addSeparator()
+    window.actions_menu.addAction(window.action_install_aria2)
     window.actions_menu.addAction(window.action_clear_cache)
     window.actions_btn.setMenu(window.actions_menu)
 
@@ -186,35 +204,27 @@ def build_main_window_ui(window):
         window.log_toggle_btn, icons.sidepanel_open_icon(), "Afficher le journal"
     )
 
-    window.view_standard_btn = QPushButton("Vue standard")
-    window.view_compact_btn = QPushButton("Vue compacte")
-    window.view_standard_btn.setObjectName("segment_left")
-    window.view_compact_btn.setObjectName("segment_right")
-    window.view_group = QButtonGroup(window)
-    window.view_group.setExclusive(True)
-    window.segmented = QFrame()
-    window.segmented.setObjectName("segmented")
-    window.segmented.setFixedHeight(theme.CONTROL_HEIGHT)
-    segment = QHBoxLayout(window.segmented)
-    segment.setContentsMargins(0, 0, 0, 0)
-    segment.setSpacing(0)
-    separator = QFrame()
-    separator.setObjectName("segment_sep")
-    separator.setFixedWidth(1)
-    for position, button in enumerate(
-        (window.view_standard_btn, window.view_compact_btn)
-    ):
-        button.setCheckable(True)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        button.setSizePolicy(
-            QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding
-        )
-        window.view_group.addButton(button)
-        if position:
-            segment.addWidget(separator)
-        segment.addWidget(button)
+    window.segmented, window.view_group, view_buttons = build_segmented(
+        window,
+        [("standard", "Vue standard"), ("compact", "Vue compacte")],
+    )
+    window.view_standard_btn = view_buttons["standard"]
+    window.view_compact_btn = view_buttons["compact"]
     window.view_standard_btn.setChecked(True)
+
+    # Bascule de mode : Updates (inventaire) | Search (recherche libre).
+    window.mode_segmented, window.mode_group, window.mode_buttons = (
+        build_segmented(
+            window, [("updates", "Updates"), ("search", "Search")]
+        )
+    )
+    window.mode_buttons["updates"].setChecked(True)
+    window.mode_buttons["updates"].setToolTip(
+        "Inventaire des applications et mises à jour"
+    )
+    window.mode_buttons["search"].setToolTip(
+        "Recherche libre d'une application sur les sources"
+    )
 
     window.add_source_btn = QPushButton("+ Ajouter une source")
     window.add_source_btn.setToolTip("Ajouter ou gérer les sources")
@@ -224,6 +234,8 @@ def build_main_window_ui(window):
     top = QHBoxLayout()
     top.setSpacing(theme.SPACE_MD)
     top.addLayout(heading)
+    # Bascule de mode à gauche, juste après le titre.
+    top.addWidget(window.mode_segmented)
     top.addStretch()
     top.addWidget(window.add_source_btn)
     top.addWidget(window.segmented)
@@ -236,10 +248,7 @@ def build_main_window_ui(window):
         checks_enabled=window.settings.get_ui_option("show_source_status"),
     )
 
-    window.search = QLineEdit()
-    window.search.setPlaceholderText("Rechercher une application…")
-    window.search.setClearButtonEnabled(True)
-    window.search.setObjectName("search")
+    window.search = build_search_field()
 
     search_row = QHBoxLayout()
     search_row.setSpacing(theme.SPACE_LG)
@@ -247,10 +256,11 @@ def build_main_window_ui(window):
 
     window.state_legend = StateLegend()
 
-    window.progress = QProgressBar()
+    # Masquées en mode Search (la page a sa barre et sa ligne d'état).
+    window.progress = GatedProgressBar()
     window.progress.setTextVisible(False)
     window.progress.hide()  # visible uniquement pendant un traitement
-    window.status_line = QLabel("")
+    window.status_line = GatedLabel("")
     window.status_line.setObjectName("muted")
     window.status_line.setWordWrap(True)
 
@@ -274,9 +284,12 @@ def build_main_window_ui(window):
     excluded_layout.addLayout(excluded_header)
     excluded_layout.addWidget(window.excluded_table)
 
+    window.search_page = SearchPage(window)
+
     window.stack = QStackedWidget()
     window.stack.addWidget(window.main_page)
     window.stack.addWidget(window.excluded_page)
+    window.stack.addWidget(window.search_page)
 
     container = QWidget()
     layout = QVBoxLayout(container)

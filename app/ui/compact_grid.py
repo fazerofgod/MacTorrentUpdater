@@ -5,18 +5,18 @@ clics) et l'en-tête s'y réfèrent pour rester alignés.
 """
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPen
+from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import QHeaderView
 
 from app.ui import theme
+from app.ui.table_model import format_version
 
-HIDE_TEXT = "Ignorer les mises à jour"
 TORRENT_TAG = "Torrent"
 HEADER_LABELS = (
     ("name", "Application"),
     ("installed", "Installée"),
-    ("available", "Disponible"),
-    ("source", "Source"),
+    ("source", "Source disponible"),
+    ("update", "Action"),
 )
 
 
@@ -33,59 +33,63 @@ def title_font(base: QFont) -> QFont:
     return font
 
 
-def compact_grid(rect: QRect, font: QFont) -> dict:
-    """Rects des colonnes d'une ligne compacte, de gauche à droite.
+def compact_grid(rect: QRect, font: QFont | None = None) -> dict:
+    """Rects des zones d'une ligne compacte, de gauche à droite.
 
-    Clés : icon, name, installed, available, source, hide. Fonction pure :
-    ne dépend que du rectangle de la cellule et de la police.
+    Zones ordonnées : icon, name, installed, source, update. `source` est le
+    bouton scindé complet ; `source_main` (zone cliquable ouvrant la page) et
+    `source_arrow` (chevron ouvrant le menu) le partagent sans recouvrement.
+    `update` est la zone du bouton « Mettre à jour » / de la pilule de
+    progression (toujours réservée, même sans bouton, pour garder les
+    colonnes alignées). Fonction pure : ne dépend que du rectangle de la
+    cellule (`font` est conservé pour compatibilité d'appel).
+
+    Le nom rétrécit en premier, puis les colonnes jusqu'à leur minimum ;
+    en dessous, elles sont réduites proportionnellement pour rester dans la
+    cellule (le nom disparaît).
     """
     gap = theme.SPACE_MD
     cell = theme.BADGE_HEIGHT
     center = rect.top() + rect.height() // 2
     top = center - cell // 2
 
-    hide_full = (
-        QFontMetrics(small_font(font)).horizontalAdvance(HIDE_TEXT)
-        + 2 * theme.SPACE_SM
-    )
-    # Largeurs souhaitées puis minimales : installée, disponible, source, hide.
+    # Largeurs souhaitées puis minimales : installée, source, mise à jour.
     wanted = [
         theme.COMPACT_COL_INSTALLED,
-        theme.COMPACT_COL_AVAILABLE,
         theme.COMPACT_COL_SOURCE,
-        hide_full,
+        theme.COMPACT_COL_UPDATE,
     ]
     floors = [
         theme.COMPACT_MIN_INSTALLED,
-        theme.COMPACT_MIN_AVAILABLE,
         theme.COMPACT_MIN_SOURCE,
-        min(hide_full, theme.COMPACT_MIN_HIDE),
+        theme.COMPACT_MIN_UPDATE,
     ]
-    # 7 gouttières : bord, icône, nom, 3 intervalles de colonnes, bord droit.
-    budget = (
-        rect.width() - 7 * gap - theme.APP_ICON_SIZE - theme.COMPACT_NAME_MIN
-    )
+    # 6 gouttières : bord, icône, nom, 2 intervalles de colonnes, bord droit.
+    columns_area = max(0, rect.width() - 6 * gap - theme.APP_ICON_SIZE)
+    budget = columns_area - theme.COMPACT_NAME_MIN
     deficit = sum(wanted) - budget
-    if deficit > 0:
+    if deficit <= 0:
+        widths = wanted
+    elif budget >= sum(floors):
+        # Réduction proportionnelle à la marge de chaque colonne.
         slack = [w - f for w, f in zip(wanted, floors)]
         total_slack = sum(slack)
-        if deficit >= total_slack:
-            widths = list(floors)
-        else:
-            # Réduction proportionnelle à la marge de chaque colonne.
-            widths = [
-                max(f, w - -(-deficit * s // total_slack))
-                for w, f, s in zip(wanted, floors, slack)
-            ]
+        widths = [
+            max(f, w - -(-deficit * s // total_slack))
+            for w, f, s in zip(wanted, floors, slack)
+        ]
     else:
-        widths = wanted
-    w_installed, w_available, w_source, w_hide = widths
+        widths = [f * columns_area // sum(floors) for f in floors]
+        widths[1] += columns_area - sum(widths)  # reste d'arrondi : source
+    w_installed, w_source, w_update = widths
 
     edge = rect.right() + 1 - gap
-    hide = QRect(edge - w_hide, top, w_hide, cell)
-    source = QRect(hide.left() - gap - w_source, top, w_source, cell)
-    available = QRect(source.left() - gap - w_available, top, w_available, cell)
-    installed = QRect(available.left() - gap - w_installed, top, w_installed, cell)
+    zone_height = min(theme.COMPACT_UPDATE_ZONE_HEIGHT, rect.height())
+    update = QRect(
+        edge - w_update, center - zone_height // 2, w_update, zone_height
+    )
+    source = QRect(update.left() - gap - w_source, top, w_source, cell)
+    installed = QRect(source.left() - gap - w_installed, top, w_installed, cell)
     icon = QRect(
         rect.left() + gap,
         center - theme.APP_ICON_SIZE // 2,
@@ -96,55 +100,35 @@ def compact_grid(rect: QRect, font: QFont) -> dict:
     name = QRect(
         name_left, top, max(0, installed.left() - gap - name_left), cell
     )
+
+    arrow_width = min(theme.COMPACT_SOURCE_ARROW_WIDTH, w_source // 2)
+    source_main = QRect(source.left(), top, w_source - arrow_width, cell)
+    source_arrow = QRect(source_main.right() + 1, top, arrow_width, cell)
     return {
         "icon": icon,
         "name": name,
         "installed": installed,
-        "available": available,
         "source": source,
-        "hide": hide,
+        "update": update,
+        "source_main": source_main,
+        "source_arrow": source_arrow,
     }
 
 
-def compact_source_layout(source: QRect, font: QFont, best: dict | None):
-    """Pastille de la source retenue, marqueur torrent et « +N ».
-
-    Retourne `pill`, `tag` et `more` (ces deux derniers peuvent être None
-    s'ils ne s'appliquent pas ou ne tiennent pas dans la colonne).
-    """
-    layout = {"pill": None, "tag": None, "more": None, "more_text": ""}
-    if not best:
-        return layout
-
-    metrics = QFontMetrics(small_font(font))
-    height = theme.BADGE_HEIGHT
-    top = source.center().y() - height // 2
-    limit = source.right() + 1
-
-    width = min(
-        metrics.horizontalAdvance(str(best["label"])) + 2 * theme.SPACE_MD,
-        source.width(),
-    )
-    pill = QRect(source.left(), top, width, height)
-    layout["pill"] = pill
-    x = pill.right() + 1 + theme.SPACE_SM
-
+def source_tooltip(best: dict) -> str:
+    """Infobulle du bouton source : site, version, torrent et autres sources."""
+    lines = [f"{best['label']} · {format_version(best['version'])}"]
     if best.get("is_torrent"):
-        tag_width = (
-            metrics.horizontalAdvance(TORRENT_TAG) + 2 * theme.SPACE_SM
-        )
-        if x + tag_width <= limit:
-            layout["tag"] = QRect(x, top, tag_width, height)
-            x += tag_width + theme.SPACE_SM
-
-    others = best.get("others") or []
-    if others:
-        text = f"+{len(others)}"
-        more_width = metrics.horizontalAdvance(text) + 2 * theme.SPACE_SM
-        if x + more_width <= limit:
-            layout["more"] = QRect(x, top, more_width, height)
-            layout["more_text"] = text
-    return layout
+        lines.append(f"Source {TORRENT_TAG}")
+    lines.append(
+        "Cliquer pour ouvrir la page"
+        if best.get("url")
+        else "Pas de page de téléchargement connue"
+    )
+    if best.get("others"):
+        lines.append("")
+        lines.append(others_tooltip(best))
+    return "\n".join(lines)
 
 
 def others_tooltip(best: dict) -> str:

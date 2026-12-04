@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -136,6 +137,8 @@ class AppStoreLookup:
         country: str | None = None,
         *,
         minimum_interval: float = 3.2,
+        clock=time.monotonic,
+        sleep=time.sleep,
     ) -> None:
         country = country or os.environ.get(
             "MACTORRENT_APPSTORE_COUNTRY", "US"
@@ -147,19 +150,30 @@ class AppStoreLookup:
         self.minimum_interval = minimum_interval
         self._payloads = {}
         self._errors = {}
-        self._last_request = None
+        self._clock = clock
+        self._sleep = sleep
+        # Sous threads : le créneau est réservé sous verrou, l'attente a lieu
+        # hors verrou ; les requêtes restent espacées de minimum_interval.
+        self._slot_lock = threading.Lock()
+        self._next_slot = None
+        self._cache_lock = threading.Lock()
+        self._key_locks = {}
+
+    def _wait_for_slot(self) -> None:
+        """Réserve le prochain créneau de requête puis l'attend."""
+        with self._slot_lock:
+            now = self._clock()
+            slot = now if self._next_slot is None else max(
+                now, self._next_slot
+            )
+            self._next_slot = slot + self.minimum_interval
+        if slot > now:
+            self._sleep(slot - now)
 
     def _lookup(self, bundle_id: str) -> dict:
         """Consulte Apple avec taille limitée et sans redirection implicite."""
-        if self._last_request is not None:
-            wait = self.minimum_interval - (
-                time.monotonic() - self._last_request
-            )
-            if wait > 0:
-                time.sleep(wait)
-
-        self._last_request = time.monotonic()
-        started = self._last_request
+        self._wait_for_slot()
+        started = time.monotonic()
 
         with requests.Session() as session:
             session.trust_env = False
@@ -204,11 +218,20 @@ class AppStoreLookup:
             return empty_result("Identifiant de bundle absent ou invalide")
 
         key = (self.country, bundle_id)
-        if key not in self._payloads and key not in self._errors:
-            try:
-                self._payloads[key] = self._lookup(bundle_id)
-            except (requests.RequestException, ValueError, UnicodeError) as exc:
-                self._errors[key] = type(exc).__name__
+        with self._cache_lock:
+            key_lock = self._key_locks.setdefault(key, threading.Lock())
+        # Un verrou par clé : un seul appel réseau par bundle_id, sans
+        # bloquer les consultations d'autres identifiants.
+        with key_lock:
+            if key not in self._payloads and key not in self._errors:
+                try:
+                    self._payloads[key] = self._lookup(bundle_id)
+                except (
+                    requests.RequestException,
+                    ValueError,
+                    UnicodeError,
+                ) as exc:
+                    self._errors[key] = type(exc).__name__
 
         if key in self._errors:
             return empty_result(

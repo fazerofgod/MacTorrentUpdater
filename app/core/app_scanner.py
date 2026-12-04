@@ -144,6 +144,10 @@ class AppScanner:
         apps: dict[str, Any] = {}
 
         for app_path in entries:
+            # Entrées cachées (« .X.app.mtu-new-* » / « .mtu-old-* » d'un
+            # échange en cours, « .X.app » résiduel) : jamais des apps.
+            if app_path.name.startswith("."):
+                continue
             if app_path.suffix != ".app" or not app_path.is_dir():
                 continue
 
@@ -168,3 +172,13 @@ class AppScanner:
             len(apps),
         )
         return apps
+
+
+def read_app(path: str | Path) -> dict[str, Any]:
+    """Relit un bundle isolé (public) et retourne sa ligne d'inventaire.
+
+    Lève OSError, ValueError ou plistlib.InvalidFileException si le bundle
+    est illisible.
+    """
+    app_path = Path(path).absolute()
+    return AppScanner(None, app_path.parent)._read_app(app_path)

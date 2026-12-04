@@ -2,6 +2,7 @@
 
 import platform
 import re
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -188,10 +189,49 @@ def _download_feed(url: str) -> bytes:
     return content
 
 
-def check_sparkle(app: dict, *, feed_cache: dict | None = None) -> dict:
+def _fetch_entry(url: str) -> dict:
+    try:
+        return {"content": _download_feed(url)}
+    except (ValueError, requests.RequestException) as exc:
+        return {"error": type(exc).__name__}
+
+
+class FeedCache:
+    """Cache de flux sûr sous threads : un seul téléchargement par URL."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    def get_or_fetch(self, url: str, fetch=_fetch_entry) -> dict:
+        """Entrée {content} ou {error} ; `fetch(url)` appelé une seule fois."""
+        with self._guard:
+            entry = self._entries.get(url)
+            if entry is not None:
+                return entry
+            lock = self._locks.setdefault(url, threading.Lock())
+        with lock:
+            with self._guard:
+                entry = self._entries.get(url)
+            if entry is None:
+                entry = fetch(url)
+                with self._guard:
+                    self._entries[url] = entry
+            return entry
+
+    def __contains__(self, url: str) -> bool:
+        with self._guard:
+            return url in self._entries
+
+
+def check_sparkle(
+    app: dict, *, feed_cache: "dict | FeedCache | None" = None
+) -> dict:
     """Vérifie une installation ; partage seulement les octets du flux.
 
-    feed_cache doit être limité à un lot et utilisé séquentiellement.
+    feed_cache : FeedCache (sûr sous threads) ou dict simple, à utiliser
+    alors séquentiellement. Limité à un lot.
     Aucun verdict n'est mémorisé pour une autre installation.
     """
     feed_url = app.get("sparkle_feed_url")
@@ -215,15 +255,14 @@ def check_sparkle(app: dict, *, feed_cache: dict | None = None) -> dict:
             "reason": "Adresse du flux invalide ou non HTTPS",
         }
 
-    cache = feed_cache if feed_cache is not None else {}
-
-    if feed_url not in cache:
-        try:
-            cache[feed_url] = {"content": _download_feed(feed_url)}
-        except (ValueError, requests.RequestException) as exc:
-            cache[feed_url] = {"error": type(exc).__name__}
-
-    entry = cache[feed_url]
+    if isinstance(feed_cache, FeedCache):
+        # Résolu à l'appel : les tests substituent _download_feed.
+        entry = feed_cache.get_or_fetch(feed_url, _fetch_entry)
+    else:
+        cache = feed_cache if feed_cache is not None else {}
+        if feed_url not in cache:
+            cache[feed_url] = _fetch_entry(feed_url)
+        entry = cache[feed_url]
     if "error" in entry:
         return {
             "source": "sparkle",

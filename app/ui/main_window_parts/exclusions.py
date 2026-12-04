@@ -103,7 +103,8 @@ class ExclusionsController:
         self.window.actions_btn.setText("← Retour à l’inventaire")
 
     def show_main_view(self):
-        self.window.stack.setCurrentWidget(self.window.main_page)
+        # Page du mode courant (inventaire ou recherche).
+        self.window.mode_controller.show_current_page()
         self.window.actions_btn.setText("Options  ▾")
 
     def on_excluded_table_clicked(self, index):
@@ -129,6 +130,6 @@ class ExclusionsController:
 
         self.window.sync_visibility()
         self.show_excluded_view()
-        self.window.log_panel.append(
-            f"[VISIBILITÉ] Réintégrée : {entry['name']}"
+        self.window._log(
+            "INFO", f"Réintégrée : {entry['name']}", stage="visibilité"
         )

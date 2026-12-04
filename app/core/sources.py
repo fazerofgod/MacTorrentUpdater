@@ -12,11 +12,14 @@ from app.core.providers.custom import (
     _check_xpath,
     validate_search_url,
 )
+from app.core.providers.torznab import check_api_key, check_endpoint
 
 # Liste d'origine, jamais mutée : les providers sont construits une fois.
 BUILTIN_SOURCES = list(DEFAULT_PROVIDERS)
 
-OVERRIDE_KEYS = ("label", "search_url", *STRUCTURE_KEYS, "result_xpath")
+OVERRIDE_KEYS = (
+    "label", "search_url", *STRUCTURE_KEYS, "result_xpath", "base_url", "api_key"
+)
 XPATH_LABELS = {
     "item_xpath": "du bloc de résultat",
     "name_xpath": "du nom",
@@ -51,6 +54,9 @@ def _defaults(provider) -> dict:
         "search_url": provider.search_template,
         "result_xpath": provider.search_xpath,
         "is_torrent": provider.is_torrent,
+        # Sources à configurer (Torznab) : vides par défaut.
+        "base_url": "",
+        "api_key": "",
         **{key: structure.get(key, "") for key in STRUCTURE_KEYS},
     }
 
@@ -64,6 +70,10 @@ def _check_override_field(key: str, value: str) -> None:
             )
     elif key == "search_url":
         validate_search_url(value)
+    elif key == "base_url":
+        check_endpoint(value)
+    elif key == "api_key":
+        check_api_key(value)
     else:
         _check_xpath(
             value,
@@ -184,8 +194,13 @@ def build_providers(sources_config: dict) -> list:
     """
     off = _disabled(sources_config) | _hidden(sources_config)
     instances = _builtin_instances(_overrides(sources_config))
+    # Une intégrée à configurer (Torznab) et non configurée est omise :
+    # aucun appel réseau ni ligne d'erreur en mode Updates.
     providers = [
-        instances[p.name] for p in BUILTIN_SOURCES if p.name not in off
+        instances[p.name]
+        for p in BUILTIN_SOURCES
+        if p.name not in off
+        and getattr(instances[p.name], "is_configured", True)
     ]
     taken = set(builtin_names())
 
@@ -221,6 +236,10 @@ def describe_sources(sources_config: dict) -> list[dict]:
     (valeurs effectives pour pré-remplir le formulaire : label, search_url,
     item_xpath, name_xpath, version_xpath, link_xpath, result_xpath,
     is_torrent) ; is_torrent (bool) est aussi exposé au niveau de la ligne.
+    « configured » (bool) est faux pour une intégrée à configurer (Torznab)
+    qui ne l'est pas. Pour une source à clé d'API, config ajoute base_url,
+    has_api_key (bool) et api_key, toujours vide : la clé n'est jamais
+    exposée (la description peut être journalisée).
     """
     disabled = _disabled(sources_config)
     hidden = _hidden(sources_config)
@@ -241,6 +260,12 @@ def describe_sources(sources_config: dict) -> list[dict]:
                 for key in STRUCTURE_KEYS
             },
         }
+        if "base_url" in p.editable_fields:
+            config["base_url"] = effective.base_url
+        if "api_key" in p.editable_fields:
+            # Jamais la clé elle-même : cette description peut être journalisée.
+            config["api_key"] = ""
+            config["has_api_key"] = bool(effective.api_key)
         rows.append({
             "name": p.name,
             "label": effective.label,
@@ -248,6 +273,7 @@ def describe_sources(sources_config: dict) -> list[dict]:
             "is_torrent": effective.is_torrent,
             "enabled": p.name not in disabled and p.name not in hidden,
             "hidden": p.name in hidden,
+            "configured": bool(getattr(effective, "is_configured", True)),
             "search_url": effective.search_template if has_url else None,
             "host": _host_of(effective.base_url),
             "editable_fields": sorted(p.editable_fields),

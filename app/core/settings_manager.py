@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.installation_identity import installation_id
 from app.core.providers.custom import validate_source_config
@@ -21,9 +22,39 @@ UI_OPTION_DEFAULTS = {
     "launch_app_on_title_click": False,
     "test_app_name": "adobe",
     "log_panel_width": 520,
+    "max_parallel_apps": 6,
+    "max_parallel_updates": 2,
+    "app_mode": "updates",
 }
+# Options textuelles à valeurs fermées.
+UI_CHOICES = {"app_mode": ("updates", "search")}
 LOG_PANEL_WIDTH_RANGE = (300, 1200)
+# Plage valide de chaque option entière.
+UI_INT_RANGES = {
+    "log_panel_width": LOG_PANEL_WIDTH_RANGE,
+    "max_parallel_apps": (1, 12),
+    "max_parallel_updates": (1, 4),
+}
 MAX_TEST_APP_NAME = 80
+
+
+def host_of(url: Any) -> str:
+    """Nom d'hôte normalisé d'une URL (chaîne vide si absent/invalide)."""
+    if not isinstance(url, str):
+        return ""
+    try:
+        return (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _holds_secret(payload: dict) -> bool:
+    """Vrai si une surcharge de source intégrée contient une clé d'API."""
+    overrides = payload.get("builtin_overrides")
+    return isinstance(overrides, dict) and any(
+        isinstance(entry, dict) and entry.get("api_key")
+        for entry in overrides.values()
+    )
 
 
 class SettingsManager:
@@ -94,6 +125,10 @@ class SettingsManager:
                 json.dump(payload, handle, ensure_ascii=False, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if _holds_secret(payload):
+                # mkstemp crée déjà en 0600 ; explicite car le fichier
+                # contient une clé d'API (jamais lisible par d'autres).
+                os.chmod(temporary, 0o600)
             os.replace(temporary, self.path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -238,12 +273,37 @@ class SettingsManager:
         """Enregistre la surcharge d'une intégrée (ValueError si invalide).
 
         config : label, search_url, item_xpath, name_xpath, version_xpath,
-        link_xpath, result_xpath. Les champs vides ou égaux à la valeur par
+        link_xpath, result_xpath, base_url, api_key. Les champs vides ou égaux à la valeur par
         défaut reviennent à la valeur par défaut ; les champs non modifiables
         pour cette source (editable_fields) sont ignorés. Retourne la
         surcharge effectivement conservée (peut être vide).
         """
-        from app.core.sources import normalize_builtin_override
+        from app.core.sources import (
+            builtin_provider,
+            normalize_builtin_override,
+        )
+
+        provider = builtin_provider(name)
+        if (
+            provider is not None
+            and isinstance(config, dict)
+            and "api_key" in provider.editable_fields
+            and not config.get("api_key")
+        ):
+            # Champ secret laissé vide (ou absent) : la clé enregistrée est
+            # conservée tant que l'hôte reste le même ; reset_builtin_source
+            # l'efface. URL vidée : la clé orpheline est abandonnée. Hôte
+            # différent : la clé doit être saisie à nouveau.
+            stored = self.get_builtin_override(name)
+            kept = stored.get("api_key")
+            new_url = config.get("base_url")
+            new_url = new_url.strip() if isinstance(new_url, str) else ""
+            if kept and new_url:
+                if host_of(new_url) != host_of(stored.get("base_url", "")):
+                    raise ValueError(
+                        "Saisissez la clé API pour ce nouvel hôte."
+                    )
+                config = {**config, "api_key": kept}
 
         override = normalize_builtin_override(name, config, strict=True)
         payload = self.load()
@@ -352,6 +412,21 @@ class SettingsManager:
             disabled.append(name)
         payload["hidden_builtin_sources"] = hidden
         payload["disabled_sources"] = disabled
+        # Une source supprimée ne garde pas de secret : la restaurer ne doit
+        # pas ressusciter une clé d'API configurée.
+        raw = payload.get("builtin_overrides")
+        if isinstance(raw, dict) and isinstance(raw.get(name), dict):
+            override = {
+                key: value
+                for key, value in raw[name].items()
+                if key not in ("base_url", "api_key")
+            }
+            raw = dict(raw)
+            if override:
+                raw[name] = override
+            else:
+                raw.pop(name)
+            payload["builtin_overrides"] = raw
         self._commit(payload)
 
     def restore_builtin_sources(self) -> None:
@@ -391,12 +466,14 @@ class SettingsManager:
         if isinstance(default, bool):
             return value if isinstance(value, bool) else None
         if isinstance(default, int):
-            low, high = LOG_PANEL_WIDTH_RANGE
+            low, high = UI_INT_RANGES[key]
             ok = isinstance(value, int) and not isinstance(value, bool)
             return value if ok and low <= value <= high else None
         if not isinstance(value, str):
             return None
         text = " ".join(value.split())
+        if key in UI_CHOICES:
+            return text if text in UI_CHOICES[key] else None
         return text if 0 < len(text) <= MAX_TEST_APP_NAME else None
 
     def get_ui_option(self, key: str) -> Any:

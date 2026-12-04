@@ -138,3 +138,26 @@ def test_failure_returns_empty_and_is_not_retried_immediately(tmp_path):
     finally:
         provider.session.close()
     assert calls == [1]
+
+
+def test_warm_up_loads_the_index_once_before_searches(tmp_path):
+    instance = HomebrewCaskProvider(index_path=str(tmp_path / "index.json"))
+    calls = []
+    instance._download_index = lambda: calls.append(1) or compact_index(PAYLOAD)
+
+    assert instance.warm_up() is True
+    assert instance.search("Notion")["latest_version"] == "7.41.1"
+    assert instance.warm_up() is True
+    assert calls == [1]
+    instance.close_sessions()
+
+
+def test_warm_up_reports_failure_without_raising(tmp_path):
+    instance = HomebrewCaskProvider(index_path=str(tmp_path / "index.json"))
+
+    def failing():
+        raise ValueError("hors ligne")
+
+    instance._download_index = failing
+    assert instance.warm_up() is False
+    instance.close_sessions()

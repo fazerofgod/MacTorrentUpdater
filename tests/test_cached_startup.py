@@ -59,15 +59,27 @@ def test_scan_for_match_uses_existing_inventory(monkeypatch):
         cache=object(),
         scanner=Mock(),
         model=SimpleNamespace(rows=rows),
+        on_row_started=Mock(),
         on_row_update=Mock(),
         on_updates_done=Mock(),
         _start_worker=Mock(),
+        _max_parallel=lambda: 6,
+        _publish_display_order=Mock(),
+        display_order=object(),
+        _skip_ids=Mock(),
+        _on_worker_log=Mock(),
     )
 
     MainWindow.refresh_updates_only(window)
 
+    window._publish_display_order.assert_called_once_with()
     factory.assert_called_once_with(
-        window.scraper, window.cache, rows
+        window.scraper,
+        window.cache,
+        rows,
+        max_parallel=6,
+        order=window.display_order,
+        skip_ids=window._skip_ids,
     )
     window.scanner.scan_apps.assert_not_called()
     window._start_worker.assert_called_once_with(worker)

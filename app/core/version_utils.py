@@ -45,6 +45,15 @@ def _strictly_newer(latest, installed) -> bool:
         return False
 
 
+def is_strictly_newer(latest, installed) -> bool:
+    """Vrai si `latest` est strictement supérieure à `installed`.
+
+    Les versions ambiguës ou non numériques ne sont jamais considérées
+    comme plus récentes.
+    """
+    return _strictly_newer(latest, installed)
+
+
 def evaluate_version_state(row: dict) -> dict:
     """Calcule un état sans modifier la ligne fournie.
 

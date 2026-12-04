@@ -56,7 +56,8 @@ def test_scan_stops_between_apps_and_keeps_finished_ones(tmp_path):
     box = {}
     scraper = CancellingScraper(box, cancel_at=3)
     worker = ScanWorker(
-        Scanner(rows), scraper, cache, official_checker=official
+        Scanner(rows), scraper, cache, official_checker=official,
+        max_parallel=1,
     )
     box["worker"] = worker
     messages = []
@@ -77,7 +78,9 @@ def test_update_worker_cancellation_saves_progress(tmp_path):
     cache = CacheManager(str(tmp_path / "cache.json"))
     box = {}
     scraper = CancellingScraper(box, cancel_at=2)
-    worker = UpdateWorker(scraper, cache, rows, official_checker=official)
+    worker = UpdateWorker(
+        scraper, cache, rows, official_checker=official, max_parallel=1
+    )
     box["worker"] = worker
     messages = []
     worker.progress.connect(lambda m, *rest: messages.append(m))

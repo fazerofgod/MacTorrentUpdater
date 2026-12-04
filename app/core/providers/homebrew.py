@@ -186,6 +186,11 @@ class HomebrewCaskProvider(BaseProvider):
         self._lookup = lookup
         return True
 
+    def warm_up(self) -> bool:
+        """Charge l'index avant la fan-out (évite de bloquer les autres)."""
+        with self._lock:
+            return self._load()
+
     def _match(self, app_name: str) -> str | None:
         """Cask unique pour ce nom, ou None si absent ou ambigu."""
         key = product_key(app_name)

@@ -41,7 +41,13 @@ from app.core.providers.custom import (
     validate_source_config,
 )
 from app.core.providers.custom_structure import check_xpath
+from app.core.providers.torznab import (
+    TorznabProvider,
+    check_api_key,
+    check_endpoint,
+)
 from app.core.query_template import PLACEHOLDER, replace_sample
+from app.core.settings_manager import host_of
 from app.core.sources import builtin_names, describe_sources
 from app.ui import theme
 from app.ui.icons import (
@@ -64,6 +70,20 @@ LOCKED_NOTE = (
     "Cette source intégrée n'a pas de page de recherche modifiable : "
     "seul son nom peut être changé."
 )
+
+NEW_HOST_KEY_MESSAGE = "Saisissez la clé API pour ce nouvel hôte"
+TORZNAB_URL_PLACEHOLDER = "https://hote/api/v2.0/indexers/…/results/torznab/"
+TORZNAB_URL_HELP = (
+    "URL Torznab complète, copiée depuis Prowlarr ou Jackett (« Copier "
+    "l'URL du flux Torznab »). Ne colle pas la clé API dans cette URL."
+)
+TORZNAB_KEY_KEPT = "Clé enregistrée — laisser vide pour la conserver"
+TORZNAB_KEY_HELP = (
+    "Stockée uniquement sur cet ordinateur ; jamais réaffichée après "
+    "l'enregistrement."
+)
+UNCONFIGURED_TEXT = "Non configurée"
+CATEGORIES_SHOWN = 5
 
 # (clé de configuration, libellé, relatif au bloc)
 XPATH_FIELDS = (
@@ -105,7 +125,42 @@ def _label(text: str) -> QLabel:
     return label
 
 
+_APIKEY_QUERY = re.compile(r"(?i)((?:api_?key|token|passkey)=)[^&\s\"'<>]*")
+
+
+def scrub_secret(text: str, api_key: str = "") -> str:
+    """Masque la clé d'API (et tout paramètre apikey=…) d'un texte affiché."""
+    text = str(text)
+    if api_key:
+        text = text.replace(api_key, "***")
+    return _APIKEY_QUERY.sub(r"\1***", text)
+
+
 # --- Workers -----------------------------------------------------------------
+
+
+class TorznabTestWorker(QThread):
+    """Teste un point d'accès Torznab hors du thread UI (`test_connection`)."""
+
+    outcome = Signal(object)
+
+    def __init__(self, base_url: str, api_key: str, parent=None) -> None:
+        super().__init__(parent)
+        self.base_url = base_url
+        self.api_key = api_key
+
+    def run(self) -> None:
+        try:
+            result = TorznabProvider().test_connection(
+                self.base_url, self.api_key
+            )
+        except Exception as exc:  # le test ne doit jamais planter l'UI
+            result = {
+                "ok": False,
+                "error": f"Erreur inattendue : {type(exc).__name__}",
+                "categories": [],
+            }
+        self.outcome.emit(result)
 
 
 class SourceTestWorker(QThread):
@@ -263,9 +318,12 @@ class SourceCard(QFrame):
         self.torrent_label = QLabel("Torrent")
         self.torrent_label.setObjectName("badge")
         self.torrent_label.setVisible(bool(row.get("is_torrent")))
-        self.state_label = QLabel("Désactivée")
+        unconfigured = bool(row["builtin"]) and not row.get("configured", True)
+        self.state_label = QLabel(
+            "Désactivée" if not row["enabled"] else UNCONFIGURED_TEXT
+        )
         self.state_label.setObjectName("muted")
-        self.state_label.setVisible(not row["enabled"])
+        self.state_label.setVisible(not row["enabled"] or unconfigured)
         if row.get("search_url"):
             self.setToolTip(row["search_url"])
 
@@ -319,6 +377,7 @@ class SourceForm(QWidget):
         self._legacy_xpath = ""
         self._worker = None
         self._analysis_worker = None
+        self._torznab_worker = None
         self._structures: list[dict] = []
         self.open_url = None  # callable(str) injecté par la popin
 
@@ -333,6 +392,51 @@ class SourceForm(QWidget):
         self.locked_note = QLabel(LOCKED_NOTE)
         self.locked_note.setObjectName("muted")
         self.locked_note.setWordWrap(True)
+
+        # --- champs Torznab (source intégrée à clé d'API)
+        self.torznab_url_edit = QLineEdit()
+        self.torznab_url_edit.setPlaceholderText(TORZNAB_URL_PLACEHOLDER)
+        self.torznab_url_help = QLabel(TORZNAB_URL_HELP)
+        self.torznab_url_help.setObjectName("muted")
+        self.torznab_url_help.setWordWrap(True)
+        self.api_key_edit = QLineEdit()
+        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.api_key_edit.setPlaceholderText("Clé API")
+        self.api_key_edit.setAccessibleName("Clé API")
+        self.api_key_toggle = _button("Afficher")
+        self.api_key_toggle.setCheckable(True)
+        self.api_key_toggle.setFixedWidth(84)
+        self.api_key_toggle.setAccessibleName("Afficher la clé API saisie")
+        self.api_key_toggle.toggled.connect(self._toggle_key_echo)
+        self.api_key_help = QLabel(TORZNAB_KEY_HELP)
+        self.api_key_help.setObjectName("muted")
+        self.api_key_help.setWordWrap(True)
+        for edit in (self.torznab_url_edit, self.api_key_edit):
+            edit.setFixedHeight(theme.FIELD_HEIGHT)
+        self.api_key_toggle.setFixedHeight(theme.FIELD_HEIGHT)
+        self.torznab_url_edit.setFixedWidth(theme.FORM_WIDTH)
+        self.api_key_edit.setFixedWidth(theme.FORM_WIDTH - 84 - theme.SPACE_SM)
+
+        torznab_url_box = QWidget()
+        torznab_url_layout = QVBoxLayout(torznab_url_box)
+        torznab_url_layout.setContentsMargins(0, 0, 0, 0)
+        torznab_url_layout.setSpacing(theme.SPACE_XS)
+        torznab_url_layout.addWidget(self.torznab_url_edit)
+        torznab_url_layout.addWidget(self.torznab_url_help)
+        self.torznab_url_box = torznab_url_box
+
+        api_key_box = QWidget()
+        api_key_layout = QVBoxLayout(api_key_box)
+        api_key_layout.setContentsMargins(0, 0, 0, 0)
+        api_key_layout.setSpacing(theme.SPACE_XS)
+        key_row = QHBoxLayout()
+        key_row.setSpacing(theme.SPACE_SM)
+        key_row.addWidget(self.api_key_edit)
+        key_row.addWidget(self.api_key_toggle)
+        key_row.addStretch()
+        api_key_layout.addLayout(key_row)
+        api_key_layout.addWidget(self.api_key_help)
+        self.api_key_box = api_key_box
 
         # --- champs principaux
         self.name_edit = QLineEdit()
@@ -395,6 +499,8 @@ class SourceForm(QWidget):
         self.form.setHorizontalSpacing(theme.SPACE_LG)
         self.form.setVerticalSpacing(theme.SPACE_MD)
         self.form.addRow(_label("Nom"), self.name_edit)
+        self.form.addRow(_label("URL Torznab"), torznab_url_box)
+        self.form.addRow(_label("Clé API"), api_key_box)
         self.form.addRow(_label("URL de recherche"), url_box)
         self.form.addRow(_label("Application de test"), test_box)
         self.torrent_check = QCheckBox("Est-ce un site torrent ?")
@@ -555,13 +661,24 @@ class SourceForm(QWidget):
         self.torrent_check.setChecked(bool(config.get("is_torrent", False)))
         self.form.setRowVisible(self.torrent_check, can("is_torrent"))
 
+        torznab = self._is_torznab()
+        self.torznab_url_edit.setText(config.get("base_url", "") or "")
+        # La clé enregistrée n'est jamais préremplie ni exposée.
+        self.api_key_edit.clear()
+        self.api_key_toggle.setChecked(False)
+        self.api_key_edit.setPlaceholderText(
+            TORZNAB_KEY_KEPT if config.get("has_api_key") else "Clé API"
+        )
+        self.form.setRowVisible(self.torznab_url_box, torznab)
+        self.form.setRowVisible(self.api_key_box, torznab)
+
         has_url = can("search_url")
         has_structure = can("item_xpath")
         self.form.setRowVisible(self.url_box, has_url)
         self.form.setRowVisible(self.test_box, has_url)
         self.advanced_btn.setVisible(has_structure)
-        self.locked_note.setVisible(not has_url)
-        self.test_btn.setVisible(has_url)
+        self.locked_note.setVisible(not has_url and not torznab)
+        self.test_btn.setVisible(has_url or torznab)
         self.reset_btn.setVisible(builtin)
         self.save_btn.setText("Enregistrer")
 
@@ -589,6 +706,139 @@ class SourceForm(QWidget):
         self.samples_table.setVisible(False)
         self._set_analysis("")
         self._set_message("", None)
+
+    # --- Torznab -----------------------------------------------------------------
+
+    def _is_torznab(self) -> bool:
+        """Source intégrée à point d'accès + clé d'API (c411)."""
+        row = self._row
+        return bool(
+            row
+            and row["builtin"]
+            and {"base_url", "api_key"} <= set(row["editable_fields"])
+        )
+
+    def _toggle_key_echo(self, shown: bool) -> None:
+        self.api_key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal
+            if shown
+            else QLineEdit.EchoMode.Password
+        )
+        self.api_key_toggle.setText("Masquer" if shown else "Afficher")
+
+    def _stored_api_key(self) -> str:
+        """Clé enregistrée (lecture seule, jamais affichée ni journalisée)."""
+        if not self._row:
+            return ""
+        stored = self.settings.get_builtin_override(self._row["name"])
+        key = stored.get("api_key") if isinstance(stored, dict) else ""
+        return key if isinstance(key, str) else ""
+
+    def _host_changed(self, url: str) -> bool:
+        """URL saisie vers un autre hôte que celui de la clé enregistrée."""
+        if not url or not self._row:
+            return False
+        stored = self.settings.get_builtin_override(self._row["name"])
+        stored_url = stored.get("base_url", "") if isinstance(stored, dict) else ""
+        return host_of(url) != host_of(stored_url)
+
+    def _torznab_inputs(self) -> tuple[str, str]:
+        """(URL, clé effective) : clé saisie, sinon clé enregistrée.
+
+        La clé enregistrée n'est pas réutilisée pour un autre hôte.
+        """
+        url = self.torznab_url_edit.text().strip()
+        key = self.api_key_edit.text().strip()
+        if not key and not self._host_changed(url):
+            key = self._stored_api_key()
+        return url, key
+
+    def _torznab_problem(self) -> str | None:
+        """Erreur de validation des champs saisis (vides tolérés)."""
+        url = self.torznab_url_edit.text().strip()
+        key = self.api_key_edit.text().strip()
+        try:
+            if url:
+                check_endpoint(url)
+            if self.api_key_edit.text() and not key:
+                raise ValueError("Clé d'API invalide.")
+            if key:
+                check_api_key(key)
+            elif url and self._stored_api_key() and self._host_changed(url):
+                raise ValueError(NEW_HOST_KEY_MESSAGE)
+        except ValueError as exc:
+            return scrub_secret(str(exc), key)
+        return None
+
+    def _set_torznab_busy(self, busy: bool) -> None:
+        for widget in (
+            self.torznab_url_edit,
+            self.api_key_edit,
+            self.api_key_toggle,
+            self.test_btn,
+            self.reset_btn,
+        ):
+            widget.setEnabled(not busy)
+
+    def _start_torznab_test(self) -> None:
+        if self._torznab_worker is not None:
+            return
+        problem = self._torznab_problem()
+        if problem:
+            self._show_error(problem)
+            return
+        url, key = self._torznab_inputs()
+        if not url:
+            self._show_error("Renseigne l'URL Torznab avant de tester.")
+            return
+        if not key:
+            self._show_error("Renseigne la clé API avant de tester.")
+            return
+        self._set_message("Test en cours…", None)
+        self._set_torznab_busy(True)
+        self._torznab_worker = TorznabTestWorker(url, key, self)
+        self._torznab_worker.outcome.connect(self._torznab_done)
+        self._torznab_worker.finished.connect(self._torznab_finished)
+        self._torznab_worker.start()
+
+    def _torznab_done(self, result) -> None:
+        key = self._torznab_inputs()[1]
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "Réponse inattendue."}
+        if result.get("ok"):
+            names = [
+                str(item.get("name"))
+                for item in result.get("categories") or []
+                if isinstance(item, dict) and item.get("name")
+            ]
+            if names:
+                shown = ", ".join(names[:CATEGORIES_SHOWN])
+                more = len(names) - CATEGORIES_SHOWN
+                if more > 0:
+                    shown += f" (+{more})"
+                text = (
+                    f"Connexion réussie : {len(names)} catégorie(s) "
+                    f"disponible(s) — {shown}."
+                )
+            else:
+                text = "Connexion réussie (aucune catégorie annoncée)."
+            self._set_message(
+                html.escape(scrub_secret(text, key)), theme.SUCCESS
+            )
+        else:
+            error = result.get("error") or "Échec de la connexion."
+            self._set_message(
+                html.escape(
+                    "Échec du test : " + scrub_secret(error, key)
+                ),
+                theme.DANGER,
+            )
+
+    def _torznab_finished(self) -> None:
+        worker, self._torznab_worker = self._torznab_worker, None
+        self._set_torznab_busy(False)
+        if worker is not None:
+            worker.deleteLater()
 
     # --- Saisie de l'URL ---------------------------------------------------------
 
@@ -645,13 +895,18 @@ class SourceForm(QWidget):
         return config
 
     def _config(self) -> dict:
-        return {
+        config = {
             **self._base_config(),
             "result_xpath": self._legacy_xpath,
             **{
                 key: edit.text() for key, edit in self.xpath_edits.items()
             },
         }
+        if self._is_torznab():
+            config["base_url"] = self.torznab_url_edit.text().strip()
+            # Vide : update_builtin_source conserve la clé enregistrée.
+            config["api_key"] = self.api_key_edit.text().strip()
+        return config
 
     def _reserved(self) -> set[str]:
         if self._row and self._row["builtin"]:
@@ -833,6 +1088,9 @@ class SourceForm(QWidget):
     # --- Test --------------------------------------------------------------------------
 
     def _start_test(self) -> None:
+        if self._is_torznab():
+            self._start_torznab_test()
+            return
         if self._worker is not None:
             return
         self._ensure_structure()
@@ -918,6 +1176,10 @@ class SourceForm(QWidget):
             self._detach(
                 analysis, self._analysis_done, self._analysis_finished
             )
+        torznab, self._torznab_worker = self._torznab_worker, None
+        if torznab is not None:
+            self._detach(torznab, self._torznab_done, self._torznab_finished)
+        self._set_torznab_busy(False)
         self.test_btn.setEnabled(True)
         self.analyze_btn.setEnabled(True)
 
@@ -925,6 +1187,11 @@ class SourceForm(QWidget):
 
     def save(self) -> bool:
         """Valide puis enregistre ; retourne False (message inline) sinon."""
+        if self._is_torznab():
+            problem = self._torznab_problem()
+            if problem:
+                self._show_error(problem)
+                return False
         self._ensure_structure()
         if self._xpath_problems():
             self._show_error(
@@ -1126,9 +1393,17 @@ class SourcesDialog(QDialog):
             )
             self.cards[name] = card
             self.cards_layout.addWidget(card)
-            card.set_favicon(self.favicons.pixmap(row.get("host") or ""))
+            card.set_favicon(self.favicons.pixmap(self._favicon_host(row)))
 
         self.restore_link.setVisible(any(row["hidden"] for row in rows))
+
+    @staticmethod
+    def _favicon_host(row: dict) -> str:
+        # Source à clé d'API : l'hôte est celui d'un indexeur privé, on
+        # n'y envoie pas de requête de favicon.
+        if "api_key" in row["config"]:
+            return ""
+        return row.get("host") or ""
 
     def _on_favicon(self, host: str) -> None:
         for card in self.cards.values():

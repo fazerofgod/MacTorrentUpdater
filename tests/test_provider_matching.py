@@ -82,9 +82,9 @@ def test_provider_skips_wrong_first_result(provider_class, monkeypatch):
     detail_page = b"<article><h1>Mp3tag 1.14.1</h1></article>"
 
     def fake_get(url):
-        return search_page if "?s=" in url else detail_page
+        return (search_page if "?s=" in url else detail_page), url
 
-    monkeypatch.setattr(provider, "_get_page", fake_get)
+    monkeypatch.setattr(provider, "_get_page_final", fake_get)
 
     try:
         result = provider.search("Mp3tag")
@@ -108,11 +108,14 @@ def test_incoherent_detail_page_is_rejected(provider_class, monkeypatch):
 
     monkeypatch.setattr(
         provider,
-        "_get_page",
+        "_get_page_final",
         lambda url: (
-            search_page
-            if "?s=" in url
-            else b"<article><h1>Tidy Up 6.0.10</h1></article>"
+            (
+                search_page
+                if "?s=" in url
+                else b"<article><h1>Tidy Up 6.0.10</h1></article>"
+            ),
+            url,
         ),
     )
 
@@ -134,3 +137,119 @@ def test_external_provider_page_is_rejected():
             )
     finally:
         provider.session.close()
+
+
+MOLE_URL = "https://www.torrentmac.net/mole-1-21-0/"
+MOLE_TORRENT = (
+    "https://www.torrentmac.net/wp-content/uploads/"
+    "tr_files/2026/Mole_1.21.0_Torrentmac.net.zip.torrent"
+)
+OLDER_VERSIONS_OVERRIDE = {
+    "item_xpath": (
+        "//table[contains(concat(' ', normalize-space(@class), ' '),"
+        " ' tm-older-versions__table ')]/tbody/tr"
+    ),
+    "name_xpath": (
+        ".//a[contains(concat(' ', normalize-space(@class), ' '),"
+        " ' tm-older-versions__link ')]"
+    ),
+}
+
+
+def _detail_page(
+    title: str,
+    latest: str = "Mole v1.21.0",
+    older: str = "Mole v1.20.1",
+    older_href: str = "/mole-1-20-1/",
+) -> bytes:
+    return (
+        '<html><body><article>'
+        f'<h1 class="single-title post-title">{title}</h1>'
+        f'<a href="{MOLE_TORRENT}">Download Torrent</a>'
+        '<table class="tm-older-versions__table"><tbody>'
+        '<tr class="is-latest is-current"><td>'
+        '<span class="tm-older-versions__version">'
+        f'<span class="tm-older-versions__name">{latest}</span>'
+        '</span></td></tr>'
+        f'<tr><td><a class="tm-older-versions__link" href="{older_href}">'
+        f'{older}</a></td></tr>'
+        '</tbody></table></article></body></html>'
+    ).encode()
+
+
+def _search_mole(monkeypatch, pages, override=None):
+    """Recherche 'Mole' avec _get_page_final simulé (url -> (page, finale))."""
+    provider = TorrentMacProvider()
+    if override:
+        provider.apply_override(override)
+    monkeypatch.setattr(provider, "_get_page_final", lambda url: pages[url])
+    try:
+        return provider, provider.search("Mole")
+    finally:
+        provider.session.close()
+
+
+@pytest.mark.parametrize("override", [None, OLDER_VERSIONS_OVERRIDE])
+def test_single_result_redirect_uses_detail_page(monkeypatch, override):
+    search_url = TorrentMacProvider().search_url("Mole")
+    pages = {search_url: (_detail_page("Mole 1.21.0 for Mac"), MOLE_URL)}
+
+    _, result = _search_mole(monkeypatch, pages, override)
+
+    assert result["status"] == "found"
+    assert result["latest_version"] == "1.21.0"
+    assert result["update_url"] == MOLE_URL
+    assert result["torrent_url"] == MOLE_TORRENT
+
+
+@pytest.mark.parametrize("override", [None, OLDER_VERSIONS_OVERRIDE])
+def test_redirect_to_another_app_is_not_accepted(monkeypatch, override):
+    search_url = TorrentMacProvider().search_url("Mole")
+    other = "https://www.torrentmac.net/tidy-up-6-0-10/"
+    page = _detail_page(
+        "Tidy Up 6.0.10 for Mac",
+        latest="Tidy Up v6.0.10",
+        older="Tidy Up v6.0.9",
+        older_href="/tidy-up-6-0-9/",
+    )
+    pages = {search_url: (page, other)}
+
+    _, result = _search_mole(monkeypatch, pages, override)
+
+    assert result["latest_version"] is None
+    assert result["update_url"] is None
+
+
+def test_redirect_to_search_page_is_not_a_single_result():
+    provider = TorrentMacProvider()
+    try:
+        page = _detail_page("Mole 1.21.0 for Mac")
+        search_url = provider.search_url("Mole")
+        for final in (
+            "https://www.torrentmac.net/?s=Mole&paged=1",
+            "https://www.torrentmac.net/",
+        ):
+            assert provider._single_result_candidate(
+                page, final, search_url, "Mole"
+            ) is None
+        assert provider._single_result_candidate(
+            page, search_url, search_url, "Mole"
+        ) is None
+    finally:
+        provider.session.close()
+
+
+def test_search_without_result_is_not_found(monkeypatch):
+    provider = TorrentMacProvider()
+    search_url = provider.search_url("zzzxxqq")
+    page = b"<html><body><div class='post-inner'></div></body></html>"
+    monkeypatch.setattr(
+        provider, "_get_page_final", lambda url: (page, search_url)
+    )
+    try:
+        result = provider.search("zzzxxqq")
+    finally:
+        provider.session.close()
+
+    assert result["status"] == "not_found"
+    assert result["latest_version"] is None

@@ -10,6 +10,7 @@ class TorrentMacProvider(BaseProvider):
     name = "torrentmac"
     label = "TorrentMac"
     is_torrent = True
+    supports_free_search = True
     search_xpath = (
         "//article//header//h2//a[@href]"
         " | //h2[contains(@class, 'entry-title')]/a[@href]"

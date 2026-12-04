@@ -15,3 +15,6 @@ data/favicons/
 data/settings.json
 data/downloads/
 .claude/settings.local.json
+build/
+dist/
+*.app

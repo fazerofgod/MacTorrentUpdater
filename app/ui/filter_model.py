@@ -58,10 +58,13 @@ class ApplicationFilterModel(QSortFilterProxyModel):
         if normalize_app_name(name) in self._excluded_apps:
             return True
 
-        try:
-            return installation_id(row) in self._hidden_installations
-        except ValueError:
-            return False
+        key = row.get("installation_id")
+        if not (isinstance(key, str) and key):
+            try:
+                key = installation_id(row)
+            except ValueError:
+                return False
+        return key in self._hidden_installations
 
     def filterAcceptsRow(self, source_row, source_parent):
         if not super().filterAcceptsRow(source_row, source_parent):
