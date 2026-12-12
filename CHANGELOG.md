@@ -18,6 +18,9 @@ et ce projet adhère au [versionnage sémantique](https://semver.org/lang/fr/).
   après une mise à jour faite hors de l'application).
 
 ### Ajouté
+- Versionnage automatique : `VERSION` contient « majeure.mineure » et chaque commit incrémente le correctif
+  (`app/core/app_version.py`, ex. 1.2.0, 1.2.1…). Version affichée dans le titre de la fenêtre et dans « Nouveautés » ;
+  `Generate_App.command` produit `dist/MacTorrentUpdater <version>.app`.
 - Menu Actions > « Nouveautés (journal des modifications)… » : affiche ce `CHANGELOG.md` dans l'application.
 - Installation / mise à jour : l'étape en cours s'affiche à côté du nom de l'application, entre parenthèses et en
   italique, avec trois points animés (« Mole (décompression ...) ») ; le bouton ne porte plus que « Mise à jour N % ».

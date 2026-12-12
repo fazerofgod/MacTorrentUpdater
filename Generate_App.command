@@ -92,7 +92,8 @@ echo "    OK ($("$VENV_PY" -V 2>&1))"
 # ---------------------------------------------------------------------------
 step 3 "Lecture de la version"
 [ -f "$PROJECT_DIR/VERSION" ] || die "fichier VERSION introuvable."
-APP_VERSION="$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")"
+# <VERSION>.<commits depuis le dernier changement de VERSION> (app/core/app_version.py)
+APP_VERSION="$(cd "$PROJECT_DIR" && "$VENV_PY" -m app.core.app_version)"
 case "$APP_VERSION" in
   ''|*[!0-9.]*) die "VERSION invalide : '$APP_VERSION' (attendu : 1.2.3)." ;;
 esac
@@ -101,6 +102,7 @@ case "$BUILD_NUMBER" in
   ''|*[!0-9]*) BUILD_NUMBER=1 ;;
 esac
 echo "    Version $APP_VERSION (build $BUILD_NUMBER)"
+APP_PATH="$DIST_DIR/$APP_NAME $APP_VERSION.app"
 
 # ---------------------------------------------------------------------------
 # 4. Icône
@@ -120,13 +122,13 @@ echo "    $ICNS_FILE"
 # ---------------------------------------------------------------------------
 step 5 "Construction du bundle"
 
-# Garde avant suppression : le chemin doit être exactement <projet>/dist/MacTorrentUpdater.app
+# Garde avant suppression : le chemin doit être exactement <projet>/dist/MacTorrentUpdater <version>.app
 case "$APP_PATH" in
-  */dist/"$APP_NAME.app") ;;
+  */dist/"$APP_NAME $APP_VERSION.app") ;;
   *) die "chemin de bundle inattendu, suppression refusée : $APP_PATH" ;;
 esac
 [ -n "$PROJECT_DIR" ] && [ "$PROJECT_DIR" != "/" ] || die "dossier projet invalide."
-[ "$APP_PATH" = "$PROJECT_DIR/dist/$APP_NAME.app" ] || die "incohérence de chemin : $APP_PATH"
+[ "$APP_PATH" = "$PROJECT_DIR/dist/$APP_NAME $APP_VERSION.app" ] || die "incohérence de chemin : $APP_PATH"
 
 if [ -e "$APP_PATH" ] || [ -L "$APP_PATH" ]; then
   rm -rf "$APP_PATH"

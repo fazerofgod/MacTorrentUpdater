@@ -10,6 +10,12 @@ Application macOS (Python 3, PySide6) qui inventorie les applications de `/Appli
 détecte leurs mises à jour sur plusieurs sources, recherche des torrents (mode Search)
 et installe une mise à jour TorrentMac via aria2.
 
+## Version
+
+`VERSION` = « majeure.mineure » (modifié à la main) ; correctif = nombre de commits depuis le dernier changement de
+`VERSION` (`app/core/app_version.py`, `python -m app.core.app_version`). Titre de fenêtre, « Nouveautés » et nom du
+bundle construit (`dist/MacTorrentUpdater <version>.app`) l'utilisent.
+
 ## Tests
 
 ```bash

@@ -1,5 +1,6 @@
 """Construction de l'interface claire, avec état des sources."""
 
+from app.core.app_version import current_version
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
@@ -52,7 +53,7 @@ def _build_choice_menu(window, parent_menu, title, values):
 
 def build_main_window_ui(window):
     """Construit la vue tout en préservant les contrats des contrôleurs."""
-    window.setWindowTitle("MacTorrentUpdaterBeta6")
+    window.setWindowTitle(f"MacTorrentUpdater {current_version()}")
     window.resize(1380, 850)
 
     window.model = ApplicationTableModel()
