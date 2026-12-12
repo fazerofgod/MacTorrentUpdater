@@ -7,7 +7,18 @@ et ce projet adhère au [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+- Torznab (C411) : une réponse non XML (ex. URL du site au lieu de `https://c411.org/api`) affiche « Réponse non
+  Torznab : vérifiez l'URL de l'API » au lieu de `XMLSyntaxError`.
+- Analyse : une source bloquée par une vérification anti-robot est ignorée après 3 blocages (disjoncteur existant),
+  au lieu d'être interrogée pour chaque application.
+- TorrentMac : un numéro de version à la fin du nom (« Bartender 6 ») n'est plus envoyé à la recherche, qui trouve
+  désormais la version actuelle (« Bartender 7.0.4 »).
+- Vérifier : la version installée est relue dans `Info.plist` avant la comparaison (plus de version locale périmée
+  après une mise à jour faite hors de l'application).
+
 ### Ajouté
+- Menu Actions > « Nouveautés (journal des modifications)… » : affiche ce `CHANGELOG.md` dans l'application.
 - Installation / mise à jour : l'étape en cours s'affiche à côté du nom de l'application, entre parenthèses et en
   italique, avec trois points animés (« Mole (décompression ...) ») ; le bouton ne porte plus que « Mise à jour N % ».
 - Désinstallation : protections renforcées (application déplacée en premier, applications imbriquées, groupes

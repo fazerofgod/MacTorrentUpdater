@@ -12,6 +12,7 @@ from typing import Callable
 from PySide6.QtCore import QThread, Signal
 
 from app.core.app_store import AppStoreLookup
+from app.core.app_scanner import read_app
 from app.core.installation_identity import index_cache, installation_id
 from app.core.link_anchor import resolve_download_url
 from app.core.scraper import SearchCancelled
@@ -292,6 +293,15 @@ def _remote_payload(row: dict) -> dict:
         if field in row:
             payload[field] = row[field]
     return payload
+
+
+def _disk_version(row: dict) -> dict:
+    """Version relue dans Info.plist (le cache peut être périmé) ; {} si illisible."""
+    try:
+        fresh = read_app(row["path"])
+        return {f: fresh[f] for f in ("version", "build_version")}
+    except Exception:
+        return {}
 
 
 def _identity_payload(row: dict) -> dict:
@@ -827,6 +837,8 @@ class UpdateWorker(CancellableWorker):
                 entry["started_at"] = time.monotonic()
                 try:
                     row = deepcopy(original)
+                    entry["local"] = _disk_version(row)
+                    row.update(entry["local"])
                     key = installation_id(row)
                     row["installation_id"] = key
                     entry["key"] = key
@@ -916,10 +928,12 @@ class UpdateWorker(CancellableWorker):
                             cacheable = {
                                 **existing,
                                 **_remote_payload(cacheable),
+                                **entry["local"],
                             }
                         cache_data[entry["key"]] = cacheable
                         self.row_update.emit(
-                            position - 1, _remote_payload(row)
+                            position - 1,
+                            {**_remote_payload(row), **entry["local"]},
                         )
                         self._log_row_result(
                             row,

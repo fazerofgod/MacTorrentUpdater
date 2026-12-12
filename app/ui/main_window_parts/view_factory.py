@@ -157,6 +157,7 @@ def build_main_window_ui(window):
     window.action_clear_cache = QAction(
         "Vider le cache et relancer", window
     )
+    window.action_changelog = QAction("Nouveautés (journal des modifications)…", window)
     window.action_install_aria2 = QAction("Installer aria2", window)
     window.action_install_aria2.setToolTip(
         "Installe aria2 via Homebrew (nécessaire aux mises à jour "
@@ -197,6 +198,8 @@ def build_main_window_ui(window):
     window.actions_menu.addSeparator()
     window.actions_menu.addAction(window.action_install_aria2)
     window.actions_menu.addAction(window.action_clear_cache)
+    window.actions_menu.addSeparator()
+    window.actions_menu.addAction(window.action_changelog)
     window.actions_btn.setMenu(window.actions_menu)
 
     window.log_toggle_btn = QToolButton()

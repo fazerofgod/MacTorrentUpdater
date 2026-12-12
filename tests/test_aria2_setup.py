@@ -747,6 +747,7 @@ def test_startup_found_never_prompts(win, dialogs):
 def test_menu_action_exists_and_is_connected(win):
     assert win.action_install_aria2.text() == "Installer aria2"
     assert win.action_install_aria2 in win.actions_menu.actions()
+    assert win.action_changelog in win.actions_menu.actions()
 
 
 def test_menu_when_present_shows_info_with_path(win, dialogs, fake_worker, tmp_path):

@@ -24,7 +24,9 @@ _POLL_INTERVAL = 0.2
 # pendant `PROVIDER_BREAKER_COOLDOWN` secondes ou jusqu'à la prochaine analyse.
 PROVIDER_BREAKER_THRESHOLD = 3
 PROVIDER_BREAKER_COOLDOWN = 120.0
-BREAKER_REASON = "Source ignorée : trop de délais dépassés"
+BREAKER_REASON = (
+    "Source ignorée : trop de délais dépassés ou de blocages anti-robot"
+)
 
 
 class SearchCancelled(Exception):
@@ -105,7 +107,7 @@ class MultiProviderScraper:
             if state[0] >= PROVIDER_BREAKER_THRESHOLD:
                 if state[1] is None:
                     logging.warning(
-                        "[SCRAPER] source ignorée (délais répétés): %s", pname
+                        "[SCRAPER] source ignorée (délais ou blocages répétés): %s", pname
                     )
                 state[1] = self._clock()
 
@@ -158,7 +160,10 @@ class MultiProviderScraper:
     def _breaker_observe(self, pname: str, entry: dict) -> None:
         if entry.get("reason") == BREAKER_REASON:
             return  # produit par le disjoncteur : ne compte pas comme un délai
-        self._breaker_record(pname, entry.get("error") == "Timeout")
+        # Un blocage anti-robot dure : inutile de réinterroger la source.
+        self._breaker_record(
+            pname, entry.get("error") in {"Timeout", "blocked"}
+        )
 
     def _search_one(
         self,

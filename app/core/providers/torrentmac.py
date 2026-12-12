@@ -1,5 +1,6 @@
 """Provider TorrentMac avec correspondance conservatrice des produits."""
 
+import re
 from urllib.parse import urljoin
 
 from app.core.providers.base import BaseProvider
@@ -71,4 +72,7 @@ class TorrentMacProvider(BaseProvider):
         return downloads
 
     def search(self, app_name: str) -> dict:
-        return self._search_verified(app_name)
+        # Version finale séparée par un espace retirée : « Bartender 6 » doit
+        # trouver « Bartender 7.0.4 » (« Things3 » reste inchangé).
+        query = re.sub(r"\s+[vV]?\d+(?:\.\d+)*$", "", app_name).strip()
+        return self._search_verified(query or app_name)

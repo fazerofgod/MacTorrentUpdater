@@ -785,6 +785,22 @@ def test_breaker_opens_after_three_timeouts_and_skips_provider():
     assert list(result["by_provider"]) == ["stuck", "ok"]
 
 
+class BlockedFake(CountingFake):
+    def search(self, app_name):
+        self.calls += 1
+        return {"status": "error", "error": "blocked", "reason": "anti-robot"}
+
+
+def test_breaker_opens_after_three_blocks():
+    blocked = BlockedFake("blocked")
+    scraper = MultiProviderScraper([blocked], timeout=1, per_provider_limit=5)
+    for _ in range(3):
+        scraper.search("App")
+    entry = scraper.search("App")["by_provider"]["blocked"]
+    assert blocked.calls == 3
+    assert entry["reason"] == scraper_module.BREAKER_REASON
+
+
 def test_breaker_not_open_before_threshold():
     release = threading.Event()
     stuck = CountingFake("stuck", hang=release)
@@ -958,3 +974,34 @@ def test_update_worker_returns_unchanged_row_when_pool_future_fails(
             "path": rows[index]["path"],
         }
     assert cache.load() == {}
+
+
+def test_update_worker_rereads_version_from_disk(tmp_path):
+    import plistlib
+
+    bundle = tmp_path / "Dato.app" / "Contents"
+    bundle.mkdir(parents=True)
+    with (bundle / "Info.plist").open("wb") as handle:
+        plistlib.dump(
+            {"CFBundleShortVersionString": "5.8.4", "CFBundleVersion": "217"},
+            handle,
+        )
+    row = {
+        "name": "Dato",
+        "path": str(tmp_path / "Dato.app"),
+        "version": "5.8.3",
+        "build_version": "216",
+    }
+    cache = CacheManager(str(tmp_path / "cache.json"))
+    worker = UpdateWorker(
+        SlowScraper(delay=0.0), cache, [row], official_checker=official,
+        max_parallel=1,
+    )
+    updates = []
+    worker.row_update.connect(lambda i, payload: updates.append(payload))
+
+    worker.run()
+
+    assert updates[0]["version"] == "5.8.4"
+    (stored,) = cache.load().values()
+    assert (stored["version"], stored["build_version"]) == ("5.8.4", "217")

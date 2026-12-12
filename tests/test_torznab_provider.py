@@ -160,8 +160,11 @@ def test_parse_feed_limit_and_empty_channel():
 
 
 def test_parse_feed_rejects_invalid_documents():
-    with pytest.raises(etree.LxmlError):
+    with pytest.raises(TorznabError, match="URL de l'API"):
         parse_feed(b"<rss><channel><item>", "c411", 20)
+    # Page d'accueil HTML (URL du site au lieu de l'API) : raison explicite.
+    with pytest.raises(TorznabError, match="URL de l'API"):
+        parse_feed(b"<!DOCTYPE html><html><head><meta></head></html>", "c411", 20)
     with pytest.raises(TorznabError):
         parse_feed(b"<html><body/></html>", "c411", 20)
     with pytest.raises(TorznabError, match="100"):

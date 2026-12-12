@@ -253,3 +253,21 @@ def test_search_without_result_is_not_found(monkeypatch):
 
     assert result["status"] == "not_found"
     assert result["latest_version"] is None
+
+
+@pytest.mark.parametrize(
+    ("name", "queried"),
+    [
+        ("Bartender 6", "Bartender"),
+        ("Foo v2.1", "Foo"),
+        ("Things3", "Things3"),
+        ("6", "6"),
+    ],
+)
+def test_torrentmac_strips_trailing_version_from_query(name, queried):
+    provider = TorrentMacProvider()
+    seen = []
+    provider._search_verified = lambda q: seen.append(q)
+    provider.search(name)
+    provider.session.close()
+    assert seen == [queried]

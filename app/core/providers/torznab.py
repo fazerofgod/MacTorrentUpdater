@@ -41,6 +41,9 @@ SENSITIVE_PARAMS = frozenset(
 API_KEY_IN_URL_MESSAGE = (
     "Ne collez pas la clé API dans l'URL : utilisez le champ Clé API"
 )
+NOT_TORZNAB_REASON = (
+    "Réponse non Torznab : vérifiez l'URL de l'API (ex. https://site/api)"
+)
 # Noms d'hôte de réseau local (http toléré) en plus des IP privées.
 _LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
 
@@ -195,7 +198,11 @@ def _parse_xml(content: bytes, api_key: str = ""):
         load_dtd=False,
         huge_tree=False,
     )
-    root = etree.fromstring(content, parser)
+    try:
+        root = etree.fromstring(content, parser)
+    except etree.XMLSyntaxError:
+        # Souvent une page HTML : URL du site au lieu de celle de l'API.
+        raise TorznabError(NOT_TORZNAB_REASON) from None
     if etree.QName(root).localname == "error":
         code = _safe_text((root.get("code") or "").strip(), api_key)[:10]
         raw = root.get("description") or "".join(root.itertext())
