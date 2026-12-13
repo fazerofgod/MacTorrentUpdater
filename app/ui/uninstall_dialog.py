@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.core.installer import _human
+from app.ui.i18n import retranslate, t
 from app.ui.styles import app_stylesheet
 
 
@@ -20,12 +21,12 @@ def short_path(path) -> str:
 class UninstallDialog(QDialog):
     def __init__(self, app_name, traces, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Désinstaller {app_name}")
+        self.setWindowTitle(t("Désinstaller {name}", name=app_name))
         self.setMinimumSize(760, 460)
         self.setStyleSheet(app_stylesheet())
         self.traces = list(traces)
 
-        title = QLabel(f"Désinstaller {app_name}")
+        title = QLabel(t("Désinstaller {name}", name=app_name))
         title.setObjectName("dialog_title")
         note = QLabel(
             "Les éléments cochés seront placés dans la corbeille (restaurables). "
@@ -40,9 +41,9 @@ class UninstallDialog(QDialog):
         self.tree.setColumnWidth(0, 200)
         self.tree.setColumnWidth(1, 400)
         for trace in self.traces:
-            label = trace.category + (" (admin)" if trace.needs_admin else "")
+            label = t(trace.category) + (" (admin)" if trace.needs_admin else "")
             if trace.shared:
-                label += " - partagé avec d'autres apps"
+                label += t(" - partagé avec d'autres apps")
             item = QTreeWidgetItem([label, short_path(trace.path), _human(trace.size_bytes)])
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setCheckState(0, Qt.Unchecked if trace.shared else Qt.Checked)
@@ -68,18 +69,22 @@ class UninstallDialog(QDialog):
         layout.addWidget(note)
         layout.addWidget(self.tree, 1)
         layout.addLayout(buttons)
+        retranslate(self)
         self._refresh()
 
     def selected(self):
         return [
-            t for i, t in enumerate(self.traces)
+            tr for i, tr in enumerate(self.traces)
             if self.tree.topLevelItem(i).checkState(0) == Qt.Checked
         ]
 
     def total_bytes(self) -> int:
-        return sum(t.size_bytes for t in self.selected())
+        return sum(tr.size_bytes for tr in self.selected())
 
     def _refresh(self):
         chosen = self.selected()
-        self.total.setText(f"{len(chosen)} élément(s) · {_human(self.total_bytes())}")
+        self.total.setText(t(
+            "{n} élément(s) · {size}", n=len(chosen),
+            size=_human(self.total_bytes()),
+        ))
         self.ok_btn.setEnabled(bool(chosen))

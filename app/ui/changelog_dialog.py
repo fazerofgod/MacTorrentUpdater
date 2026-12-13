@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from app.core.app_version import current_version
+from app.ui.i18n import retranslate, t
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTextBrowser, QVBoxLayout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,7 +19,9 @@ def changelog_text(path: Path = CHANGELOG) -> str:
 
 def show_changelog(parent=None) -> QDialog:
     dialog = QDialog(parent)
-    dialog.setWindowTitle(f"Nouveautés — version {current_version()}")
+    dialog.setWindowTitle(
+        t("Nouveautés — version {v}", v=current_version())
+    )
     dialog.resize(760, 620)
     browser = QTextBrowser(dialog)
     browser.setOpenExternalLinks(True)
@@ -28,5 +31,6 @@ def show_changelog(parent=None) -> QDialog:
     layout = QVBoxLayout(dialog)
     layout.addWidget(browser)
     layout.addWidget(buttons)
+    retranslate(dialog)
     dialog.open()
     return dialog

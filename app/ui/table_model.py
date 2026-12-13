@@ -15,6 +15,7 @@ from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QApplication, QFileIconProvider
 
 from app.core.installation_identity import installation_id
+from app.core.providers.torznab import INFOHASH_RE
 from app.core.torrentmac_download import validate_url
 from app.core.sparkle import numeric_version
 from app.core.version_utils import (
@@ -23,6 +24,7 @@ from app.core.version_utils import (
     is_strictly_newer,
 )
 from app.ui.icon_loader import LOAD_SIZE, IconLoader
+from app.ui.i18n import t
 
 
 OFFICIAL_PROVIDER = "official"
@@ -115,20 +117,26 @@ def provider_tooltip(
     state: str, label: str, version, error: str, clickable: bool
 ) -> str:
     """Infobulle explicite par état de cellule."""
-    open_hint = " — cliquer pour ouvrir la page" if clickable else ""
+    open_hint = t(" — cliquer pour ouvrir la page") if clickable else ""
     if state == "available":
-        return f"Version {version} disponible sur {label}{open_hint}"
+        return t(
+            "Version {version} disponible sur {label}{hint}",
+            version=version, label=label, hint=open_hint,
+        )
     if state == "current":
-        return (
-            f"Version {version} sur {label} : "
-            f"pas de version plus récente{open_hint}"
+        return t(
+            "Version {version} sur {label} : pas de version plus récente"
+            "{hint}", version=version, label=label, hint=open_hint,
         )
     if state == "not_found":
-        return f"Application introuvable sur {label}"
+        return t("Application introuvable sur {label}", label=label)
     if state == "error":
         detail = f" ({error})" if error else ""
-        return f"Erreur lors de la vérification sur {label}{detail}"
-    return f"Pas encore vérifié sur {label}"
+        return t(
+            "Erreur lors de la vérification sur {label}{detail}",
+            label=label, detail=detail,
+        )
+    return t("Pas encore vérifié sur {label}", label=label)
 
 
 def official_link(official: dict) -> str | None:
@@ -316,7 +324,10 @@ def source_menu_entries(row: dict) -> list[dict]:
         if url:
             entries.append({
                 "kind": "open",
-                "label": f"Ouvrir la page de {source_button_text(best)}",
+                "label": t(
+                    "Ouvrir la page de {source}",
+                    source=source_button_text(best),
+                ),
                 "url": url,
                 "is_torrent": bool(best.get("is_torrent")),
             })
@@ -334,7 +345,7 @@ def source_menu_entries(row: dict) -> list[dict]:
                 })
     if entries:
         entries.append({"kind": "separator"})
-    entries.append({"kind": "hide", "label": "Ignorer les mises à jour"})
+    entries.append({"kind": "hide", "label": t("Ignorer les mises à jour")})
     return entries
 
 
@@ -412,12 +423,34 @@ def torrentmac_action_links(row: dict) -> list[dict]:
     return valid
 
 
+def c411_candidate(view: dict) -> dict | None:
+    """Données C411 installables (infohash connu et version renseignée).
+
+    Les anciennes entrées de cache sans `torrent_id` ne le sont jamais.
+    """
+    providers = view.get("by_provider")
+    data = providers.get("c411") if isinstance(providers, dict) else None
+    if not isinstance(data, dict) or data.get("status") == "error":
+        return None
+    torrent_id = str(data.get("torrent_id") or "")
+    version = data.get("latest_version")
+    if not (INFOHASH_RE.fullmatch(torrent_id) and version):
+        return None
+    return {
+        "provider": "c411",
+        "torrent_id": torrent_id,
+        "version": str(version),
+        "page_url": safe_link(data.get("update_url")),
+    }
+
+
 def update_action(view: dict, has_update: bool, links: list) -> dict:
     """Décide si le bouton « Mettre à jour » est actif pour une ligne.
 
-    Actif seulement si une mise à jour est détectée, qu'un torrent
-    TorrentMac valide existe et que la version TorrentMac est strictement
-    supérieure à la version installée. `reason` explique l'état inactif.
+    Actif seulement si une mise à jour est détectée et qu'une source
+    installable (TorrentMac : torrent valide ; C411 : infohash) est
+    strictement plus récente que l'installée ; la plus haute version gagne,
+    TorrentMac à égalité. `reason` explique l'état inactif.
     """
     providers = view.get("by_provider")
     data = providers.get("torrentmac") if isinstance(providers, dict) else None
@@ -426,15 +459,28 @@ def update_action(view: dict, has_update: bool, links: list) -> dict:
     version = str(version) if version else None
     page_url = safe_link(data.get("update_url"))
 
+    c411 = c411_candidate(view)
+    if (
+        c411
+        and has_update
+        and is_strictly_newer(c411["version"], view.get("version"))
+        and not (
+            links
+            and version
+            and is_strictly_newer(version, view.get("version"))
+            and not is_strictly_newer(c411["version"], version)
+        )
+    ):
+        return {"enabled": True, "reason": "", **c411}
+
     if not links:
-        enabled, reason = False, "Aucun torrent TorrentMac identifié"
+        enabled, reason = False, "Aucun torrent installable (TorrentMac ou C411)"
     elif not has_update:
         enabled, reason = False, "Application à jour"
     elif not (version and is_strictly_newer(version, view.get("version"))):
         enabled, reason = (
             False,
-            "La version TorrentMac n'est pas supérieure à la version "
-            "installée",
+            "Aucun torrent plus récent que la version installée",
         )
     else:
         enabled, reason = True, ""
@@ -444,7 +490,14 @@ def update_action(view: dict, has_update: bool, links: list) -> dict:
         "reason": reason,
         "page_url": page_url,
         "version": version,
+        "provider": "torrentmac",
     }
+
+
+def _t_official(text):
+    """Traduit « <version> — <suite> » ou un libellé constant (affichage)."""
+    head, sep, tail = str(text).partition(" — ")
+    return f"{head}{sep}{t(tail)}" if sep else t(text)
 
 
 class ApplicationTableModel(QAbstractTableModel):
@@ -666,11 +719,11 @@ class ApplicationTableModel(QAbstractTableModel):
         if not 0 <= section < self.columnCount():
             return None
         if section < len(self.BASE_HEADERS):
-            return self.BASE_HEADERS[section]
+            return t(self.BASE_HEADERS[section])
         if section == self.official_column:
-            return self.OFFICIAL_HEADER
+            return t(self.OFFICIAL_HEADER)
         if section == self.torrent_column:
-            return "Mise à jour"
+            return t("Mise à jour")
         provider = self.provider_columns[section - len(self.BASE_HEADERS)]
         return self.provider_labels.get(provider) or (
             self._provider_display_name(provider)
@@ -693,7 +746,7 @@ class ApplicationTableModel(QAbstractTableModel):
             if column == 2:
                 return row["display_version"]
             if column == self.official_column:
-                return row["official_display"]
+                return _t_official(row["official_display"])
             if column == self.torrent_column:
                 return "" if row["torrent_links"] else "n/a"
             if is_provider:
@@ -707,13 +760,15 @@ class ApplicationTableModel(QAbstractTableModel):
         if role == Qt.ToolTipRole:
             if column in (0, 1, 2, self.official_column):
                 result = row["official_display_result"]
-                return (
-                    f"{row.get('path', '')}\n"
-                    f"Source : {result.get('source') or 'non identifiée'}\n"
-                    f"Diagnostic : {row['version_diagnostic'] or 'aucun'}\n"
-                    f"Vérification UTC : {result.get('checked_at') or '?'}\n"
+                return t(
+                    "{path}\nSource : {source}\nDiagnostic : {diag}\n"
+                    "Vérification UTC : {checked}\n"
                     "Résultat mémorisé ; pas nécessairement vérifié "
-                    "à ce lancement."
+                    "à ce lancement.",
+                    path=row.get("path", ""),
+                    source=result.get("source") or t("non identifiée"),
+                    diag=row["version_diagnostic"] or t("aucun"),
+                    checked=result.get("checked_at") or "?",
                 )
             if is_provider:
                 provider = self.provider_columns[provider_index]
@@ -728,12 +783,13 @@ class ApplicationTableModel(QAbstractTableModel):
             if column == self.torrent_column:
                 action = row["update_action"]
                 if action["enabled"]:
-                    return (
-                        f"Mettre à jour {row.get('display_name', '')} vers "
-                        f"{action['version']} (TorrentMac, aria2) — remplace "
-                        "l'application existante"
+                    return t(
+                        "Mettre à jour {name} vers {version} (torrent, "
+                        "aria2) — remplace l'application existante",
+                        name=row.get("display_name", ""),
+                        version=action["version"],
                     )
-                return action["reason"]
+                return t(action["reason"])
 
         if role == Qt.DecorationRole and column == 0:
             pixmap = self.icon_pixmap(row)

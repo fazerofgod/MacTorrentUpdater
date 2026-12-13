@@ -885,7 +885,9 @@ def test_real_worker_cancelled_while_waiting_for_repair_lock(qapp, tmp_path):
             timeout=20,
         )
         manager.cancel("a")
-        pump(qapp, lambda: any(e[0] == "installed" for e in log), timeout=20)
+        # Jusqu'à « idle » (pas seulement « installed ») : le thread doit être
+        # terminé et libéré ici, pas pendant le processEvents du test suivant.
+        pump(qapp, lambda: any(e[0] == "idle" for e in log), timeout=20)
     finally:
         manager.repair_lock.release()
     info = next(e[2] for e in log if e[0] == "installed")

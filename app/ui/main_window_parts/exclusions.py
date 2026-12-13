@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QMessageBox
 
 from app.ui import theme
+from app.ui.i18n import t
 
 
 class ExcludedAppsTableModel(QAbstractTableModel):
@@ -43,7 +44,7 @@ class ExcludedAppsTableModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role == Qt.DisplayRole and orientation == Qt.Horizontal:
             if 0 <= section < len(self.HEADERS):
-                return self.HEADERS[section]
+                return t(self.HEADERS[section])
         return None
 
     def data(self, index, role=Qt.DisplayRole):
@@ -57,12 +58,12 @@ class ExcludedAppsTableModel(QAbstractTableModel):
             if index.column() == 0:
                 return entry["name"]
             if index.column() == 1:
-                return entry.get("path") or "Exclusion historique par nom"
+                return entry.get("path") or t("Exclusion historique par nom")
             return "Réintégrer"
         if role == Qt.ForegroundRole and index.column() == 2:
             return QColor(theme.ACCENT)
         if role == Qt.ToolTipRole:
-            return entry.get("path") or "Exclusion historique par nom"
+            return entry.get("path") or t("Exclusion historique par nom")
         return None
 
 
@@ -97,15 +98,15 @@ class ExclusionsController:
         self.window.excluded_table.setColumnWidth(2, 120)
 
         self.window.excluded_title.setText(
-            f"Applications masquées et exclues · {len(entries)}"
+            t("Applications masquées et exclues · {n}", n=len(entries))
         )
         self.window.stack.setCurrentWidget(self.window.excluded_page)
-        self.window.actions_btn.setText("← Retour à l’inventaire")
+        self.window.actions_btn.setText(t("← Retour à l’inventaire"))
 
     def show_main_view(self):
         # Page du mode courant (inventaire ou recherche).
         self.window.mode_controller.show_current_page()
-        self.window.actions_btn.setText("Options  ▾")
+        self.window.actions_btn.setText(t("Options  ▾"))
 
     def on_excluded_table_clicked(self, index):
         if not index.isValid() or index.column() != 2:

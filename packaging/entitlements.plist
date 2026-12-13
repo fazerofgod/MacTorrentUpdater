@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Runtime renforcé (exigé par la notarisation Apple) pour une app Python/PyInstaller :
+     - mémoire exécutable non signée : ctypes/libffi génèrent du code à l'exécution ;
+     - validation des bibliothèques désactivée : les modules Python (.so) se chargent dynamiquement.
+     Si l'app embarque un moteur à JIT (Node.js, V8…), ajoutez com.apple.security.cs.allow-jit.
+     Pas de bac à sable : l'app écrit dans ~/Library et ~/Documents. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

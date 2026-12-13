@@ -16,8 +16,10 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QIcon
 
+from app.core.providers.torznab import INFOHASH_RE
 from app.core.torrentmac_download import validate_url
 from app.core.version_utils import is_strictly_newer
+from app.ui.i18n import t
 from app.ui.log_events import redact
 from app.ui.row_key import search_row_key
 from app.ui.table_model import (
@@ -28,13 +30,13 @@ from app.ui.table_model import (
 )
 
 # Providers dont la page est prise en charge par l'installation automatique
-# (fetch_torrent ne valide que torrentmac.net ; aria2 lit un .torrent local).
-INSTALL_PROVIDERS = frozenset({"torrentmac"})
+# (TorrentMac : page validée ; C411 : infohash, .torrent via l'API Torznab).
+INSTALL_PROVIDERS = frozenset({"torrentmac", "c411"})
 # Providers torrent connus, au cas où leur drapeau `is_torrent` manque.
 TORRENT_PROVIDERS = frozenset({"torrentmac", "c411"})
 
 INSTALL_ONLY_REASON = (
-    "Installation automatique disponible uniquement pour TorrentMac"
+    "Installation automatique disponible uniquement pour TorrentMac et C411"
 )
 OPEN_ONLY_REASON = "Pas de torrent pour cette source : ouvrir sa page"
 NO_LINK_REASON = "Aucun lien exploitable pour ce résultat"
@@ -123,6 +125,7 @@ def row_from_hit(hit: dict, term: str) -> dict | None:
                 "kind": _clean(item.get("kind")),
             })
     version = _clean(hit.get("version"))
+    torrent_id = _clean(hit.get("torrent_id"))
     key = search_row_key(provider, page_url or torrent_url or title)
     local = _clean_local(hit.get("local"))
     return {
@@ -138,6 +141,11 @@ def row_from_hit(hit: dict, term: str) -> dict | None:
                 "update_url": page_url,
                 "torrent_url": torrent_url,
                 "downloads": downloads,
+                **(
+                    {"torrent_id": torrent_id}
+                    if INFOHASH_RE.fullmatch(torrent_id)
+                    else {}
+                ),
                 "title": title,
                 "size": _int_or_none(hit.get("size")),
                 "seeders": _int_or_none(hit.get("seeders")),
@@ -322,13 +330,16 @@ class SearchResultsModel(ApplicationTableModel):
             where = f" ({host})" if host else ""
             entries.append({
                 "kind": "open",
-                "label": f"Ouvrir {link['label']} · {label}{where}",
+                "label": t(
+                    "Ouvrir {what} · {source}{where}",
+                    what=t(link["label"]), source=label, where=where,
+                ),
                 "url": link["url"],
                 "direct": link["direct"],
             })
             copies.append({
                 "kind": "copy",
-                "label": f"Copier {link['label']}",
+                "label": t("Copier {what}", what=t(link["label"])),
                 "url": link["url"],
             })
         if entries:
@@ -341,8 +352,8 @@ class SearchResultsModel(ApplicationTableModel):
         (`enabled`, `reason`, `page_url`, `version`) pour `_on_row_action`,
         plus `label` (propre à la ligne, absent hors TorrentMac).
 
-        Activée seulement pour une page TorrentMac valide : c'est le seul
-        flux automatisé de la v1. Pour TorrentMac, le libellé suit
+        Activée seulement pour une page TorrentMac valide ou un torrent C411
+        (`torrent_id`) : les flux automatisés. Pour ces deux sources, le libellé suit
         l'installé (`row["local"]`) : « Installer » (absent), « Mettre à
         jour » (installé et résultat strictement plus récent) ou « À jour »
         (grisé ; infobulle : version installée).
@@ -353,11 +364,18 @@ class SearchResultsModel(ApplicationTableModel):
         version = str(data.get("latest_version") or "") or None
         label = None
         if provider in INSTALL_PROVIDERS:
-            try:
-                validate_url(page_url)
-                enabled, reason = True, ""
-            except ValueError:
-                enabled, reason = False, "Page TorrentMac absente ou invalide"
+            if provider == "c411":
+                torrent_id = str(data.get("torrent_id") or "")
+                enabled = bool(INFOHASH_RE.fullmatch(torrent_id))
+                reason = "" if enabled else "Torrent C411 absent ou invalide"
+            else:
+                try:
+                    validate_url(page_url)
+                    enabled, reason = True, ""
+                except ValueError:
+                    enabled, reason = (
+                        False, "Page TorrentMac absente ou invalide"
+                    )
             label = INSTALL_LABEL
             local = row.get("local")
             if enabled and isinstance(local, dict):
@@ -386,6 +404,10 @@ class SearchResultsModel(ApplicationTableModel):
             "page_url": page_url,
             "version": version,
         }
+        if provider in INSTALL_PROVIDERS:
+            action["provider"] = provider
+            if provider == "c411" and enabled:
+                action["torrent_id"] = torrent_id
         if label:
             action["label"] = label
         return action
@@ -502,7 +524,7 @@ class SearchResultsModel(ApplicationTableModel):
         if role != Qt.DisplayRole or orientation != Qt.Horizontal:
             return None
         headers = self.HEADERS
-        return headers[section] if 0 <= section < len(headers) else None
+        return t(headers[section]) if 0 <= section < len(headers) else None
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self.rows):
@@ -524,8 +546,8 @@ class SearchResultsModel(ApplicationTableModel):
                 )
             if is_action:
                 if row.get("installed"):
-                    return "Installé"
-                return "Installer" if row["update_action"]["enabled"] else ""
+                    return t("Installé")
+                return t("Installer") if row["update_action"]["enabled"] else ""
 
         if role == Qt.TextAlignmentRole and column >= 2:
             return Qt.AlignCenter
@@ -538,16 +560,22 @@ class SearchResultsModel(ApplicationTableModel):
                 label = self.provider_label(provider)
                 cell = self._provider_cell_data(row, provider)
                 if cell["state"] == "pending":
-                    return f"Aucun résultat de {label} pour cette ligne"
+                    return t(
+                        "Aucun résultat de {label} pour cette ligne",
+                        label=label,
+                    )
                 return provider_tooltip(
                     "current", label, row["version"] or FOUND_LABEL, "",
                     cell["clickable"],
                 )
             if is_action:
                 return (
-                    "Installé" if row.get("installed")
-                    else row["update_action"]["reason"]
-                    or f"Installer {row['display_name']} (TorrentMac, aria2)"
+                    t("Installé") if row.get("installed")
+                    else t(row["update_action"]["reason"])
+                    or t(
+                        "Installer {name} (torrent, aria2)",
+                        name=row["display_name"],
+                    )
                 )
 
         if role == Qt.DecorationRole and column == 0:
@@ -565,16 +593,18 @@ class SearchResultsModel(ApplicationTableModel):
 
     def _name_tooltip(self, row) -> str:
         lines = [row["display_name"]]
-        lines.append(f"Source : {self.provider_label(row['provider'])}")
+        lines.append(
+            t("Source : {name}", name=self.provider_label(row["provider"]))
+        )
         terms = _sorted_terms(row)
         if terms:
-            lines.append("Trouvé pour : " + ", ".join(terms))
+            lines.append(t("Trouvé pour : ") + ", ".join(terms))
         data = row["by_provider"].get(row["provider"]) or {}
         size = human_size(data.get("size"))
         if size:
-            lines.append(f"Taille : {size}")
+            lines.append(t("Taille : {size}", size=size))
         if data.get("published"):
-            lines.append(f"Publié : {data['published']}")
+            lines.append(t("Publié : {date}", date=data["published"]))
         link = row["source_links"][0]["url"] if row["source_links"] else ""
         if link:
             lines.append(f"Lien : {mask_url(link)}")

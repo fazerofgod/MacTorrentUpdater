@@ -46,6 +46,8 @@ from app.ui.main_window_parts.mode_controller import ModeController
 from app.ui.main_window_parts.search_controller import SearchController
 from app.ui.main_window_parts.table_handlers import TableController
 from app.ui.main_window_parts.uninstall_controller import UninstallController
+from app.ui.main_window_parts.language import apply_language
+from app.ui.i18n import t
 from app.ui.main_window_parts.view_factory import build_main_window_ui
 from app.ui import install_worker as install_worker_module
 from app.ui.aria2_install_worker import Aria2InstallWorker
@@ -194,6 +196,7 @@ class MainWindow(QMainWindow):
         self._apply_parallel_choices()
         self.set_view_mode(self.settings.get_view_mode(), persist=False)
         self.mode_controller.restore()
+        apply_language(self, self.settings.get_ui_option("language"), save=False)
         QTimer.singleShot(0, self.init_load)
         self._purge_stale_downloads()
         self._aria2_probed.connect(self._on_aria2_probed)
@@ -201,7 +204,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _downloads_dir() -> Path:
-        return Path(__file__).resolve().parents[2] / "data" / "downloads"
+        # Absolu (aria2, installeur) ; dossier courant fixé par app.core.paths.
+        return Path.cwd() / "data" / "downloads"
 
     def _purge_stale_downloads(self):
         """Purge hors thread UI les restes d'installations interrompues."""
@@ -350,9 +354,9 @@ class MainWindow(QMainWindow):
         if excluded:
             self.actions_btn.setProperty("iconButton", False)
             self.actions_btn.setIcon(QIcon())
-            self.actions_btn.setText("← Retour à l’inventaire")
+            self.actions_btn.setText(t("← Retour à l’inventaire"))
             self.actions_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-            self.actions_btn.setToolTip("Retour à l’inventaire")
+            self.actions_btn.setToolTip(t("Retour à l’inventaire"))
             self.actions_btn.setMinimumSize(0, side)
             self.actions_btn.setMaximumSize(260, side)
         else:
@@ -360,7 +364,7 @@ class MainWindow(QMainWindow):
             self.actions_btn.setText("")
             self.actions_btn.setIcon(icons.menu_icon())
             self.actions_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
-            self.actions_btn.setToolTip("Options")
+            self.actions_btn.setToolTip(t("Options"))
             self.actions_btn.setFixedSize(side, side)
         self.actions_btn.style().unpolish(self.actions_btn)
         self.actions_btn.style().polish(self.actions_btn)
@@ -376,7 +380,7 @@ class MainWindow(QMainWindow):
             if visible
             else icons.sidepanel_open_icon()
         )
-        text = "Masquer le journal" if visible else "Afficher le journal"
+        text = t("Masquer le journal" if visible else "Afficher le journal")
         self.log_toggle_btn.setToolTip(text)
         self.log_toggle_btn.setAccessibleName(text)
 
@@ -539,17 +543,17 @@ class MainWindow(QMainWindow):
         if self._active_worker is not None:
             QMessageBox.information(
                 self,
-                "Sources",
-                "Termine ou annule la vérification en cours "
-                "avant de modifier les sources.",
+                t("Sources"),
+                t("Termine ou annule la vérification en cours "
+                "avant de modifier les sources."),
             )
             return True
         if self.install_manager.active_keys():
             QMessageBox.information(
                 self,
-                "Sources",
-                "Termine ou annule les mises à jour en cours "
-                "avant de modifier les sources.",
+                t("Sources"),
+                t("Termine ou annule les mises à jour en cours "
+                "avant de modifier les sources."),
             )
             return True
         return False
@@ -573,16 +577,16 @@ class MainWindow(QMainWindow):
             label = self.model.provider_labels.get(name) or name
             builtin = name in builtin_names()
             text = (
-                f"Masquer la source « {label} »"
+                t("Masquer la source « {label} »", label=label)
                 if builtin
-                else f"Supprimer la colonne « {label} »"
+                else t("Supprimer la colonne « {label} »", label=label)
             )
             menu.addAction(text).triggered.connect(
                 lambda: self._remove_source_column(name, label, builtin)
             )
             menu.addSeparator()
 
-        menu.addAction("Gérer les sources…").triggered.connect(
+        menu.addAction(t("Gérer les sources…")).triggered.connect(
             self.manage_sources
         )
         self._exec_menu(menu, self.table.horizontalHeader().mapToGlobal(point))
@@ -593,8 +597,8 @@ class MainWindow(QMainWindow):
         if not builtin:
             answer = QMessageBox.question(
                 self,
-                "Supprimer la source",
-                f"Supprimer la source « {label} » ?",
+                t("Supprimer la source"),
+                t("Supprimer la source « {label} » ?", label=label),
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -602,7 +606,8 @@ class MainWindow(QMainWindow):
             self.settings.remove_source(name)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(
-                self, "Sources", f"Modification impossible : {exc}"
+                self, t("Sources"),
+                t("Modification impossible : {exc}", exc=exc),
             )
             return
         self.apply_sources()
@@ -647,13 +652,13 @@ class MainWindow(QMainWindow):
 
         if rows:
             self.status_line.setText(
-                f"{len(rows)} installations chargées depuis le cache. "
-                "Aucune version revérifiée à ce lancement."
+                t("{n} installations chargées depuis le cache. "
+                  "Aucune version revérifiée à ce lancement.", n=len(rows))
             )
         else:
             self.status_line.setText(
-                "Aucun inventaire en cache. "
-                "Options → Rescanner les applications pour commencer."
+                t("Aucun inventaire en cache. "
+                  "Options → Rescanner les applications pour commencer.")
             )
 
         self._log(
@@ -708,10 +713,11 @@ class MainWindow(QMainWindow):
         )
 
     def _update_update_only_action_text(self):
-        state = "activé" if self.proxy.is_update_only() else "désactivé"
+        state = t("activé" if self.proxy.is_update_only() else "désactivé")
         count = self._count_updates()
         self.action_toggle_update_only.setText(
-            f"Mises à jour uniquement : {state} ({count})"
+            t("Mises à jour uniquement : {state} ({count})",
+              state=state, count=count)
         )
         compact_count = sum(
             bool(row.get("has_update"))
@@ -719,9 +725,11 @@ class MainWindow(QMainWindow):
             for row in self.model.rows
             if not self.proxy.is_hidden_row(row)
         )
-        self.view_compact_btn.setText(f"Vue compacte ({compact_count})")
+        self.view_compact_btn.setText(
+            t("Vue compacte ({n})", n=compact_count)
+        )
         self.view_compact_btn.setAccessibleName(
-            f"Vue compacte : {compact_count} mises à jour"
+            t("Vue compacte : {n} mises à jour", n=compact_count)
         )
 
     def is_compact(self):
@@ -815,7 +823,7 @@ class MainWindow(QMainWindow):
         if worker is not None and hasattr(worker, "cancel"):
             worker.cancel()
             self.cancel_btn.setEnabled(False)
-            self.status_line.setText("Annulation demandée…")
+            self.status_line.setText(t("Annulation demandée…"))
             self._log("INFO", "Annulation demandée.", stage="traitement")
             return
         if worker is None and self.install_manager.active_keys():
@@ -894,8 +902,8 @@ class MainWindow(QMainWindow):
             self.status_line.setText(
                 self._cancelled_message(worker)
                 if was_cancelled
-                else "Traitement terminé. Consulter le journal "
-                "pour les éventuelles erreurs."
+                else t("Traitement terminé. Consulter le journal "
+                       "pour les éventuelles erreurs.")
             )
         self.table.setSortingEnabled(True)
         self._update_update_only_action_text()
@@ -978,9 +986,9 @@ class MainWindow(QMainWindow):
         if not self.model.rows:
             QMessageBox.information(
                 self,
-                "Inventaire vide",
-                "Lance d'abord un inventaire depuis "
-                "Options → Rescanner les applications.",
+                t("Inventaire vide"),
+                t("Lance d'abord un inventaire depuis "
+                "Options → Rescanner les applications."),
             )
             return
 
@@ -1188,18 +1196,18 @@ class MainWindow(QMainWindow):
         if self.install_manager.active_keys():
             QMessageBox.information(
                 self,
-                "Vider le cache",
-                "Termine ou annule les mises à jour en cours "
-                "avant de vider le cache.",
+                t("Vider le cache"),
+                t("Termine ou annule les mises à jour en cours "
+                "avant de vider le cache."),
             )
             return
 
         answer = QMessageBox.question(
             self,
-            "Vider le cache",
-            "Supprimer le cache de recherche ?\n"
+            t("Vider le cache"),
+            t("Supprimer le cache de recherche ?\n"
             "Aucun scan ne sera lancé automatiquement.\n"
-            "Les masquages et réglages seront conservés.",
+            "Les masquages et réglages seront conservés."),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -1209,7 +1217,7 @@ class MainWindow(QMainWindow):
         try:
             self.cache.clear()
         except OSError as exc:
-            QMessageBox.warning(self, "Cache non supprimé", str(exc))
+            QMessageBox.warning(self, t("Cache non supprimé"), str(exc))
             return
 
         self.load_cache_only()
@@ -1223,7 +1231,7 @@ class MainWindow(QMainWindow):
                 self.model.rows[source_row]
             )
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Masquage impossible", str(exc))
+            QMessageBox.warning(self, t("Masquage impossible"), str(exc))
             return
 
         self.sync_visibility()
@@ -1256,7 +1264,7 @@ class MainWindow(QMainWindow):
         if self._pending_opens == 0:
             self._status_before_open = self.status_line.text()
         self._pending_opens += 1
-        self.status_line.setText("Ouverture…")
+        self.status_line.setText(t("Ouverture…"))
         worker = LinkResolveWorker(url)
         worker.resolved.connect(self._link_resolved)
         worker.start_detached()
@@ -1463,15 +1471,15 @@ class MainWindow(QMainWindow):
         if not action.get("enabled"):
             QMessageBox.information(
                 self,
-                "Installation" if searching else "Mise à jour",
-                str(
+                t("Installation" if searching else "Mise à jour"),
+                t(str(
                     action.get("reason")
                     or (
                         "Installation impossible pour ce résultat."
                         if searching
                         else "Aucune mise à jour disponible."
                     )
-                ),
+                )),
             )
             return
 
@@ -1526,6 +1534,8 @@ class MainWindow(QMainWindow):
             action["page_url"],
             torrents_dir=downloads / "torrents",
             work_root=downloads / "work",
+            provider=action.get("provider") or "",
+            torrent_id=action.get("torrent_id") or "",
         )
         self._update_protected_snapshot()
         if not accepted:
@@ -1541,7 +1551,15 @@ class MainWindow(QMainWindow):
     def _setup_install_manager(self):
         """Gestionnaire des mises à jour : un worker par application."""
         manager = InstallManager(
-            max_parallel=self._max_parallel_updates, parent=self
+            max_parallel=self._max_parallel_updates,
+            provider_resolver=lambda name: next(
+                (
+                    p for p in self.scraper.providers
+                    if getattr(p, "name", None) == name
+                ),
+                None,
+            ),
+            parent=self,
         )
         self.install_manager = manager
         manager.queued.connect(self._on_install_queued)
@@ -1843,7 +1861,7 @@ class MainWindow(QMainWindow):
         manager.cancel(key)
         if self._active_worker is None:
             self.status_line.show()
-            self.status_line.setText("Annulation des mises à jour demandée…")
+            self.status_line.setText(t("Annulation des mises à jour demandée…"))
 
     # --- aria2 (installation via Homebrew) -------------------------------
 
@@ -1938,9 +1956,9 @@ class MainWindow(QMainWindow):
         self._aria2_prompted = True
         answer = QMessageBox.question(
             self,
-            "aria2 requis",
-            "aria2 est nécessaire pour les mises à jour automatiques. "
-            "Voulez-vous l'installer maintenant ?",
+            t("aria2 requis"),
+            t("aria2 est nécessaire pour les mises à jour automatiques. "
+            "Voulez-vous l'installer maintenant ?"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
@@ -1961,9 +1979,9 @@ class MainWindow(QMainWindow):
     def _offer_aria2_for_update(self):
         answer = QMessageBox.question(
             self,
-            "aria2 requis",
-            "aria2 est nécessaire pour mettre à jour. "
-            "L'installer maintenant ?",
+            t("aria2 requis"),
+            t("aria2 est nécessaire pour mettre à jour. "
+            "L'installer maintenant ?"),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
         )
@@ -1972,9 +1990,9 @@ class MainWindow(QMainWindow):
             return
         QMessageBox.information(
             self,
-            "Mises à jour indisponibles",
-            "Les mises à jour automatiques sont indisponibles tant "
-            "qu'aria2 n'est pas installé (menu ▸ Installer aria2).",
+            t("Mises à jour indisponibles"),
+            t("Les mises à jour automatiques sont indisponibles tant "
+            "qu'aria2 n'est pas installé (menu ▸ Installer aria2)."),
         )
 
     def install_aria2_from_menu(self):
@@ -1997,7 +2015,7 @@ class MainWindow(QMainWindow):
 
     def _show_aria2_present(self, path):
         QMessageBox.information(
-            self, "aria2", f"aria2 est déjà installé ({path})."
+            self, t("aria2"), f"aria2 est déjà installé ({path})."
         )
 
     def _start_aria2_install(self):
@@ -2027,12 +2045,12 @@ class MainWindow(QMainWindow):
             "disponibles."
         )
         notify_async("aria2 installé", message)
-        QMessageBox.information(self, "aria2 installé", message)
+        QMessageBox.information(self, t("aria2 installé"), message)
 
     def _aria2_failed(self, message):
         self._log("ERROR", f"Échec : {message}", stage="aria2")
         QMessageBox.warning(
-            self, "Installation d'aria2 impossible", message
+            self, t("Installation d'aria2 impossible"), message
         )
 
     def _recheck_installed(self, info, key=None):
@@ -2155,7 +2173,7 @@ class MainWindow(QMainWindow):
         installing = bool(key) and self.install_manager.is_active(key)
         menu = QMenu(self)
 
-        verify = QAction("Revérifier cette installation", menu)
+        verify = QAction(t("Revérifier cette installation"), menu)
         verify.setEnabled(self._active_worker is None and not installing)
         verify.triggered.connect(
             lambda: self._update_single_row(source_row)
@@ -2163,18 +2181,18 @@ class MainWindow(QMainWindow):
         menu.addAction(verify)
 
         if installing:
-            cancel = QAction("Annuler la mise à jour", menu)
+            cancel = QAction(t("Annuler la mise à jour"), menu)
             critical = key in self.install_manager.critical_keys()
             cancel.setEnabled(not critical)
             if critical:
-                cancel.setToolTip("Remplacement en cours : trop tard.")
+                cancel.setToolTip(t("Remplacement en cours : trop tard."))
             cancel.triggered.connect(lambda: self._cancel_installs(key))
             menu.addAction(cancel)
 
-        hide = menu.addAction("Ignorer les mises à jour")
+        hide = menu.addAction(t("Ignorer les mises à jour"))
         hide.triggered.connect(lambda: self.exclude_row(source_row))
 
-        show = menu.addAction("Ouvrir le dossier parent")
+        show = menu.addAction(t("Ouvrir le dossier parent"))
         path = str(row.get("path") or "")
         show.setEnabled(bool(path))
         show.triggered.connect(
@@ -2182,7 +2200,7 @@ class MainWindow(QMainWindow):
                 QUrl.fromLocalFile(str(Path(path).parent))
             )
         )
-        uninstall = menu.addAction("Désinstaller…")
+        uninstall = menu.addAction(t("Désinstaller…"))
         uninstall.setEnabled(
             bool(path) and not installing and not self.uninstaller.busy
             and self._active_worker is None
@@ -2290,8 +2308,8 @@ class MainWindow(QMainWindow):
         if not self.uninstaller.shutdown(CLOSE_WAIT_MS):
             QMessageBox.information(
                 self,
-                "Désinstallation en cours",
-                "Attends la fin de la désinstallation avant de fermer.",
+                t("Désinstallation en cours"),
+                t("Attends la fin de la désinstallation avant de fermer."),
             )
             event.ignore()
             return
@@ -2300,8 +2318,8 @@ class MainWindow(QMainWindow):
         if manager.any_critical():
             QMessageBox.information(
                 self,
-                "Mise à jour en cours",
-                "Remplacement en cours : attends la fin avant de fermer.",
+                t("Mise à jour en cours"),
+                t("Remplacement en cours : attends la fin avant de fermer."),
             )
             event.ignore()
             return
@@ -2310,8 +2328,8 @@ class MainWindow(QMainWindow):
         if worker is not None and not hasattr(worker, "cancel"):
             QMessageBox.information(
                 self,
-                "Téléchargement en cours",
-                "Attends la fin du téléchargement avant de fermer.",
+                t("Téléchargement en cours"),
+                t("Attends la fin du téléchargement avant de fermer."),
             )
             event.ignore()
             return
@@ -2321,7 +2339,7 @@ class MainWindow(QMainWindow):
         if pending:
             answer = QMessageBox.question(
                 self,
-                "Mises à jour en cours",
+                t("Mises à jour en cours"),
                 f"Annuler {pending} "
                 f"{'mise à jour' if pending == 1 else 'mises à jour'} "
                 "et fermer ?",

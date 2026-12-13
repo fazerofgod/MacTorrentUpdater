@@ -1,5 +1,6 @@
 # app/ui/main_window_parts/actions.py
 from app.ui.changelog_dialog import show_changelog
+from app.ui.main_window_parts.language import LANGUAGES, apply_language
 
 
 def connect_main_actions(window):
@@ -14,6 +15,10 @@ def connect_main_actions(window):
     window.action_changelog.triggered.connect(
         lambda: setattr(window, "changelog_dialog", show_changelog(window))
     )
+    for label, action in window.language_actions.items():
+        action.triggered.connect(
+            lambda checked=False, c=LANGUAGES[label]: apply_language(window, c)
+        )
 
     window.excluded_done_btn.clicked.connect(window.exclusions_controller.show_main_view)
 

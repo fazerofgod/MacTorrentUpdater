@@ -17,9 +17,9 @@ from app.ui.table_model import (
 
 PAGE = "https://www.torrentmac.net/app-1/"
 TORRENT = "https://www.torrentmac.net/files/app.torrent"
-NO_TORRENT = "Aucun torrent TorrentMac identifié"
+NO_TORRENT = "Aucun torrent installable (TorrentMac ou C411)"
 UP_TO_DATE = "Application à jour"
-NOT_NEWER = "La version TorrentMac n'est pas supérieure à la version installée"
+NOT_NEWER = "Aucun torrent plus récent que la version installée"
 
 
 @pytest.fixture(scope="module")
@@ -75,6 +75,7 @@ def test_update_action_enabled():
         "reason": "",
         "page_url": PAGE,
         "version": "2.0",
+        "provider": "torrentmac",
     }
 
 
@@ -134,7 +135,7 @@ def test_tooltip_enabled_and_reasons():
     model = model_with(make_row())
     tip = model.data(update_index(model), Qt.ToolTipRole)
     assert tip == (
-        "Mettre à jour Demo vers 2.0 (TorrentMac, aria2) — remplace "
+        "Mettre à jour Demo vers 2.0 (torrent, aria2) — remplace "
         "l'application existante"
     )
 

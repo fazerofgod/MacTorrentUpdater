@@ -181,21 +181,11 @@ def _get(session, url: str, *, referer: str | None = None) -> tuple[bytes, str]:
     )
 
 
-def download_torrent(page_url: str, destination: Path) -> Path:
-    """Relit la page, télécharge son torrent et retourne le fichier local."""
-    validate_url(page_url)
-
-    with requests.Session() as session:
-        session.trust_env = False
-        session.headers["User-Agent"] = "MacTorrentUpdaterBeta6"
-        page, final_page = _get(session, page_url)
-        torrent_url = extract_torrent_url(page, final_page)
-        content, _ = _get(session, torrent_url, referer=final_page)
-
+def write_torrent(content: bytes, destination: Path, slug: str) -> Path:
+    """Valide un torrent puis l'écrit atomiquement dans `destination`."""
     validate_torrent(content)
     destination.mkdir(parents=True, exist_ok=True)
 
-    slug = Path(urlsplit(page_url).path).name
     slug = re.sub(r"[^a-zA-Z0-9_-]", "_", slug)[:80] or "torrentmac"
 
     descriptor, filename = tempfile.mkstemp(
@@ -215,3 +205,18 @@ def download_torrent(page_url: str, destination: Path) -> Path:
         raise
 
     return path
+
+
+def download_torrent(page_url: str, destination: Path) -> Path:
+    """Relit la page, télécharge son torrent et retourne le fichier local."""
+    validate_url(page_url)
+
+    with requests.Session() as session:
+        session.trust_env = False
+        session.headers["User-Agent"] = "MacTorrentUpdaterBeta6"
+        page, final_page = _get(session, page_url)
+        torrent_url = extract_torrent_url(page, final_page)
+        content, _ = _get(session, torrent_url, referer=final_page)
+
+    slug = Path(urlsplit(page_url).path).name
+    return write_torrent(content, destination, slug)

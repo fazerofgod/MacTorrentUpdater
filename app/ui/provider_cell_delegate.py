@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from app.core.installation_identity import installation_id
 from app.core.version_utils import evaluate_version_state
 from app.ui import theme
+from app.ui.i18n import t
 from app.ui.compact_grid import (
     compact_grid,
     small_font,
@@ -53,12 +54,12 @@ from app.ui.table_model import (
 
 def version_presentation(row):
     """Produit le sous-titre à partir de l'état commun."""
-    installed = str(row.get("version") or "Version inconnue")
+    installed = str(row.get("version") or t("Version inconnue"))
     state = evaluate_version_state(row)
     status = state["status"]
 
     if status == "current":
-        return f"{installed} · À jour ✓", theme.STATE_STYLES["current"]["fg"]
+        return f"{installed} · {t('À jour ✓')}", theme.STATE_STYLES["current"]["fg"]
 
     if status == "available":
         official = state["official"]
@@ -68,11 +69,11 @@ def version_presentation(row):
         return f"{installed}  →  {latest}", theme.ACCENT
 
     if status == "conflict":
-        return f"{installed} · sources contradictoires", theme.WARNING
+        return f"{installed} · {t('sources contradictoires')}", theme.WARNING
     if status == "unconfirmed":
-        return f"{installed} · mise à jour à confirmer", theme.WARNING
+        return f"{installed} · {t('mise à jour à confirmer')}", theme.WARNING
     if status == "stale":
-        return f"{installed} · à revérifier", theme.TEXT_SECONDARY
+        return f"{installed} · {t('à revérifier')}", theme.TEXT_SECONDARY
 
     return installed, theme.TEXT_SECONDARY
 
@@ -82,7 +83,7 @@ DOTS_INTERVAL_MS = 400
 
 def stage_suffix(label, tick=0) -> str:
     """« (décompression ...) » : étape en minuscules, points animés (tick)."""
-    text = str(label or "en cours").strip().rstrip("….").rstrip()
+    text = t(str(label or "en cours").strip()).rstrip("….").rstrip()
     text = text[:1].lower() + text[1:]
     return f"({text} {'.' * (tick % 3 + 1)})"
 
@@ -96,9 +97,9 @@ def provider_badge_text(data: dict) -> str:
     if state == "current":
         return f"{version} {theme.STATE_STYLES['current']['icon']}"
     if state == "not_found":
-        return "Introuvable"
+        return t("Introuvable")
     if state == "error":
-        return "Erreur"
+        return t("Erreur")
     return "—"
 
 
@@ -311,8 +312,8 @@ class ProviderCellDelegate(QStyledItemDelegate):
 
     def _split_label(self, data) -> str:
         if data.get("mode") == "install":
-            return self._row_label(data)
-        return "Ouvrir"
+            return t(self._row_label(data))
+        return t("Ouvrir")
 
     def _split_action(self, data, rect, pos):
         """Action du bouton scindé à `pos` : (nom, charge utile)."""
@@ -334,20 +335,22 @@ class ProviderCellDelegate(QStyledItemDelegate):
         if not full.contains(pos):
             return None
         if data.get("has_menu") and arrow.contains(pos):
-            return "Ouvrir la page, ouvrir le lien torrent ou copier un lien"
+            return t("Ouvrir la page, ouvrir le lien torrent ou copier un lien")
         if data.get("installed"):
-            return "Installé"
+            return t("Installé")
         if data.get("mode") == "install":
             if data.get("can_update"):
-                label = self._row_label(data)
-                tail = (
+                label = t(self._row_label(data))
+                tail = t(
                     "remplace l'application installée"
                     if data.get("action_label") == "Mettre à jour"
                     else "télécharge puis installe l'application"
                 )
-                return f"{label} {title} (TorrentMac, aria2) — {tail}"
-            return str(data.get("reason") or "") or None
-        return "Ouvrir la page de la source" if data.get("open_url") else None
+                return f"{label} {title} (torrent, aria2) — {tail}"
+            return t(str(data.get("reason") or "")) or None
+        return (
+            t("Ouvrir la page de la source") if data.get("open_url") else None
+        )
 
     @classmethod
     def standard_layout(cls, rect, with_hide=True):
@@ -718,13 +721,14 @@ class ProviderCellDelegate(QStyledItemDelegate):
         """(titre, étape) tels que peints, avant élision."""
         entry = self._entry_for(key)
         if entry["state"] == "error":
-            return self.UPDATE_ERROR_TITLE, entry["label"] or "Erreur"
+            return t(self.UPDATE_ERROR_TITLE), t(entry["label"] or "Erreur")
         fraction = entry["fraction"]
+        active = t(self.UPDATE_ACTIVE_TITLE)
         if fraction is None:
-            title = f"{self.UPDATE_ACTIVE_TITLE}…"
+            title = f"{active}…"
         else:
-            title = f"{self.UPDATE_ACTIVE_TITLE} {round(fraction * 100)}%"
-        return title, entry["label"] or self.UPDATE_ACTIVE_DEFAULT_LABEL
+            title = f"{active} {round(fraction * 100)}%"
+        return title, t(entry["label"] or self.UPDATE_ACTIVE_DEFAULT_LABEL)
 
     @staticmethod
     def _row_key(row):
@@ -970,7 +974,7 @@ class ProviderCellDelegate(QStyledItemDelegate):
         painter.setFont(font)
         painter.setPen(QColor(theme.TEXT_MUTED))
         text = QFontMetrics(font).elidedText(
-            "Ignorer les mises à jour", Qt.ElideRight, hide_rect.width()
+            t("Ignorer les mises à jour"), Qt.ElideRight, hide_rect.width()
         )
         painter.drawText(hide_rect, Qt.AlignCenter, text)
 
@@ -1042,7 +1046,7 @@ class ProviderCellDelegate(QStyledItemDelegate):
         metrics = QFontMetrics(small)
         painter.setFont(small)
 
-        installed = str(row.get("version") or "inconnue")
+        installed = str(row.get("version") or t("inconnue"))
         painter.setPen(QColor(theme.TEXT_SECONDARY))
         painter.drawText(
             grid["installed"],
@@ -1213,7 +1217,7 @@ class ProviderCellDelegate(QStyledItemDelegate):
         if installed:
             style = theme.STATE_STYLES["current"]
             background, foreground = style["bg"], style["fg"]
-            label = f"{style['icon']} Installé"
+            label = f"{style['icon']} {t('Installé')}"
         elif enabled:
             background, foreground = theme.UPDATE_BG, theme.UPDATE_FG
             label = self._split_label(data)
@@ -1281,7 +1285,7 @@ class ProviderCellDelegate(QStyledItemDelegate):
             rect,
             Qt.AlignCenter,
             QFontMetrics(font).elidedText(
-                self.action_label,
+                t(self.action_label),
                 Qt.ElideRight,
                 max(0, rect.width() - 2 * theme.SPACE_SM),
             ),
@@ -1477,10 +1481,11 @@ class ProviderCellDelegate(QStyledItemDelegate):
                 and self._compact_update_rect(grid["update"]).contains(pos)
             ):
                 action = row["update_action"]
-                text = (
-                    f"{self.action_label} {self._title_text(row)} vers "
-                    f"{action['version']} (TorrentMac, aria2) — remplace "
-                    "l'application existante"
+                text = t(
+                    "{label} {name} vers {version} (torrent, aria2) — "
+                    "remplace l'application existante",
+                    label=t(self.action_label), name=self._title_text(row),
+                    version=action["version"],
                 )
             if text is None and best and grid["source"].contains(pos):
                 text = source_tooltip(best)

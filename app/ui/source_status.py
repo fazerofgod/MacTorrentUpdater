@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ui import theme
+from app.ui.i18n import t
 
 TIMEOUT_MS = 8000
 
@@ -60,6 +61,7 @@ class SourceStatusWidget(QWidget):
         self._display = {}
         self._labels = {}
         self._pending = set()
+        self._shown = {}  # nom -> (état, raison FR, heure) pour retraduire
         self._generation = 0
 
         layout = QHBoxLayout(self)
@@ -121,6 +123,7 @@ class SourceStatusWidget(QWidget):
         self._sources = {}
         self._display = {}
         self._labels = {}
+        self._shown = {}
         self._pending = set()
         self._build_labels(providers)
         self.retry_button.setEnabled(True)
@@ -130,16 +133,24 @@ class SourceStatusWidget(QWidget):
         label = self._labels.get(name)
         if label is None:
             return
-        shown = self._display.get(name, name)
-        label.setText(f"● {shown}")
-        label.setStyleSheet(f"color: {COLORS[state]};")
-        stamp = datetime.now().strftime("%H:%M:%S")
-        label.setToolTip(
-            f"{reason}\n"
-            f"Contrôle : {stamp}\n"
-            "Ce contrôle ne valide pas les résultats du scraper."
-        )
-        label.setAccessibleName(f"{shown} : {reason}")
+        self._shown[name] = (state, reason, datetime.now().strftime("%H:%M:%S"))
+        self.retranslate_status()
+
+    def retranslate_status(self) -> None:
+        """Réécrit infobulles et noms accessibles dans la langue courante."""
+        for name, (state, reason, stamp) in self._shown.items():
+            label = self._labels.get(name)
+            if label is None:
+                continue
+            shown = self._display.get(name, name)
+            label.setText(f"● {shown}")
+            label.setStyleSheet(f"color: {COLORS[state]};")
+            label.setToolTip(
+                f"{t(reason)}\n"
+                f"{t('Contrôle : {stamp}', stamp=stamp)}\n"
+                f"{t('Ce contrôle ne valide pas les résultats du scraper.')}"
+            )
+            label.setAccessibleName(f"{shown} : {t(reason)}")
 
     def refresh(self) -> None:
         """Ne lance pas une deuxième série pendant la première."""

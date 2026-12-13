@@ -10,12 +10,16 @@ message d'exception ou une raison d'erreur (voir _safe_text).
 import ipaddress
 import logging
 import re
+import threading
+import time
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 from lxml import etree
 
 from app.core.http_utils import bounded_get
+from app.core.torrentmac_download import write_torrent
 from app.core.providers.base import (
     BaseProvider,
     match_title,
@@ -31,6 +35,17 @@ ENDPOINT_PARAMS = ("t", "q", "apikey", "limit")
 # Version numérique pointée dans un titre de release (« App 1.2.3 », « v1.2 »).
 VERSION_IN_TITLE = re.compile(r"(?<![A-Za-z0-9])[vV]?(\d+(?:\.\d+)+)")
 TAG_GROUP = re.compile(r"\[[^\]]*\]")
+# C411 : 4030 = PC/Mac (mêlé à Linux). Catégories par défaut si l'URL n'a pas
+# son propre « cat » et sans réglage « Catégories » ; le titre tranche.
+MAC_CATEGORIES = "4030"
+# Ids de catégories séparés par des virgules (espaces déjà retirés).
+CATEGORIES_RE = re.compile(r"\d{1,6}(?:,\d{1,6})*")
+INFOHASH_RE = re.compile(r"[0-9a-fA-F]{40}")
+MAX_TORRENT_BYTES = 5 * 1024 * 1024
+# Point hors d'un numéro de version, et « -GROUPE » final d'un nom de release.
+SEPARATOR_DOT = re.compile(r"(?<!\d)\.|\.(?!\d)")
+RELEASE_GROUP = re.compile(r"\s*[-–][A-Za-z0-9]+$")
+MAC_TITLE = re.compile(r"mac\s?os|os\s?x|\bmac\b", re.IGNORECASE)
 _APIKEY_QUERY = re.compile(
     r"(?i)((?:api[-_]?key|token|passkey)=)[^&\s#'\"]*"
 )
@@ -236,8 +251,26 @@ def _parse_item(item, provider: str) -> dict | None:
     enclosure_url = enclosure.get("url") if enclosure is not None else ""
     enclosure_size = enclosure.get("length") if enclosure is not None else None
 
-    torrent_url = _download_link(_text(item, "link")) or _download_link(
-        enclosure_url
+    guid = _text(item, "guid")
+    # Le lien <link> est la page web (connexion requise) ; l'enclosure porte
+    # la clé d'API : on ne retient que l'infohash, l'URL est rebâtie au
+    # téléchargement (TorznabProvider.download_torrent).
+    torrent_id = next(
+        (
+            value
+            for value in (attrs.get("infohash", "").strip(), guid)
+            if INFOHASH_RE.fullmatch(value)
+        ),
+        "",
+    )
+    link = _text(item, "link")
+    # <link> = page du torrent (cite l'infohash) : ni téléchargement, ni
+    # repli sur l'enclosure (elle porte la clé d'API).
+    is_page = bool(torrent_id) and torrent_id.lower() in link.lower()
+    torrent_url = (
+        ""
+        if is_page
+        else _download_link(link) or _download_link(enclosure_url)
     )
     downloads = []
     if torrent_url:
@@ -249,8 +282,11 @@ def _parse_item(item, provider: str) -> dict | None:
     if magnet.startswith("magnet:") and magnet != torrent_url:
         downloads.append({"label": "magnet", "url": magnet, "kind": "torrent"})
 
-    guid = _text(item, "guid")
-    page_url = _web_link(_text(item, "comments")) or _web_link(guid)
+    page_url = (
+        _web_link(_text(item, "comments"))
+        or _web_link(guid)
+        or (_web_link(link) if is_page else "")
+    )
     size = _int(attrs.get("size"))
     if size is None:
         size = _int(_text(item, "size")) or _int(enclosure_size)
@@ -265,6 +301,7 @@ def _parse_item(item, provider: str) -> dict | None:
         "seeders": _int(attrs.get("seeders")),
         "published": _text(item, "pubDate"),
         "guid": guid,
+        **({"torrent_id": torrent_id.lower()} if torrent_id else {}),
     }
 
 
@@ -273,10 +310,20 @@ def parse_caps(content: bytes, api_key: str = "") -> list[dict]:
     root = _parse_xml(content, api_key)
     if etree.QName(root).localname != "caps":
         raise TorznabError("Réponse Torznab invalide")
-    return [
-        {"id": node.get("id") or "", "name": node.get("name") or ""}
-        for node in root.iterfind("./categories/category")
-    ]
+    categories: dict[str, dict] = {}
+    # Les sous-catégories (4030 « PC/Mac ») sont celles qu'on veut cibler.
+    for node in root.iterfind("./categories//*"):
+        if etree.QName(node).localname not in {"category", "subcat"}:
+            continue
+        identifier = node.get("id") or ""
+        name = node.get("name") or ""
+        entry = categories.setdefault(identifier, {"id": identifier, "name": ""})
+        # Un même id peut porter plusieurs noms (C411 : 4030 = PC/0day et
+        # PC/Mac) : tous affichés, sinon « Mac » n'apparaît jamais.
+        names = entry["name"].split(" · ") if entry["name"] else []
+        if name and name not in names:
+            entry["name"] = " · ".join([*names, name])
+    return list(categories.values())
 
 
 def _safe_text(text: str, api_key: str = "") -> str:
@@ -291,13 +338,23 @@ class TorznabProvider(BaseProvider):
     label = "C411"
     is_torrent = True
     supports_free_search = True
-    editable_fields = frozenset({"label", "base_url", "api_key"})
+    editable_fields = frozenset({"label", "base_url", "api_key", "categories"})
+
+    # C411 répond HTTP 429 au-delà d'environ 20 requêtes par minute glissante
+    # (mesuré dans le journal) : 3,5 s entre deux requêtes, tous threads et
+    # toutes instances confondus (la limite est celle du compte).
+    MIN_INTERVAL = 3.5
+    _slot_lock = threading.Lock()
+    _next_slot = 0.0
+    _clock = staticmethod(time.monotonic)
+    _sleep = staticmethod(time.sleep)
 
     def __init__(self, base_url: str = "", api_key: str = "") -> None:
         super().__init__(base_url)
         # L'URL est conservée telle quelle (une barre finale peut compter).
         self.base_url = base_url.strip()
         self.api_key = api_key.strip()
+        self.categories = MAC_CATEGORIES
 
     def __repr__(self) -> str:
         return f"<TorznabProvider {self.name} configured={self.is_configured}>"
@@ -323,6 +380,8 @@ class TorznabProvider(BaseProvider):
             }
         if config.get("api_key"):
             self.api_key = config["api_key"].strip()
+        if config.get("categories"):
+            self.categories = config["categories"].strip()
 
     # --- réseau ---------------------------------------------------------
 
@@ -353,6 +412,16 @@ class TorznabProvider(BaseProvider):
             (parts.scheme, parts.netloc, parts.path, query, "")
         )
 
+    @classmethod
+    def _wait_for_slot(cls) -> None:
+        """Réserve le prochain créneau de requête puis l'attend (hors verrou)."""
+        with cls._slot_lock:
+            now = cls._clock()
+            slot = max(now, cls._next_slot)
+            cls._next_slot = slot + cls.MIN_INTERVAL
+        if slot > now:
+            cls._sleep(slot - now)
+
     def _request(
         self,
         params: dict,
@@ -364,6 +433,7 @@ class TorznabProvider(BaseProvider):
         base_url = self.base_url if base_url is None else base_url
         api_key = self.api_key if api_key is None else api_key
         url = self._api_url(base_url, api_key, params)
+        self._wait_for_slot()
         reason = None
         try:
             content, _ = bounded_get(
@@ -396,12 +466,53 @@ class TorznabProvider(BaseProvider):
             return []
         limit = max(1, min(int(limit), MAX_LIMIT))
         logging.info("[%s] Recherche : %s", self.name, query)
-        return self._request(
-            {"t": "search", "q": query, "limit": limit},
+        params = {"t": "search", "q": query, "limit": limit}
+        if "cat" not in dict(parse_qsl(urlsplit(self.base_url).query)):
+            params["cat"] = self.categories
+        hits = self._request(
+            params,
             lambda content: parse_feed(
                 content, self.name, limit, self.api_key
             ),
         )
+        # Sans ce filtre : films, musique, Linux et Windows (« VLC » -> un film).
+        return [hit for hit in hits if MAC_TITLE.search(hit["title"])]
+
+    def download_torrent(self, torrent_id: str, destination: Path) -> Path:
+        """Télécharge le .torrent (t=get) d'un infohash ; TorznabError sûre.
+
+        L'URL, qui porte la clé d'API, n'est bâtie qu'ici et n'est jamais
+        exposée ; le créneau de débit est partagé avec les recherches.
+        """
+        if not isinstance(torrent_id, str) or not INFOHASH_RE.fullmatch(
+            torrent_id
+        ):
+            raise TorznabError("Identifiant de torrent invalide")
+        if not self.is_configured:
+            raise TorznabError("Source non configurée")
+        url = self._api_url(
+            self.base_url, self.api_key, {"t": "get", "id": torrent_id}
+        )
+        self._wait_for_slot()
+        try:
+            content, _ = bounded_get(
+                self.session,
+                url,
+                self._validator(self.base_url),
+                max_bytes=MAX_TORRENT_BYTES,
+                deadline=45,
+                too_slow="Durée de téléchargement dépassée",
+                too_large="Réponse trop volumineuse",
+            )
+        except (requests.RequestException, ValueError) as exc:
+            # Message d'origine écarté : il peut citer l'URL (et la clé).
+            reason = _reason(exc)
+        else:
+            try:
+                return write_torrent(content, destination, f"c411_{torrent_id}")
+            except ValueError as exc:  # validation bencode : messages FR fixes
+                reason = _safe_text(str(exc), self.api_key)
+        raise TorznabError(reason)
 
     def test_connection(
         self, base_url: str | None = None, api_key: str | None = None
@@ -435,8 +546,10 @@ class TorznabProvider(BaseProvider):
 
     @staticmethod
     def _title_for_match(title: str) -> str:
-        """Titre sans étiquettes entre crochets (« [TNT] »)."""
-        return " ".join(TAG_GROUP.sub(" ", title).split())
+        """Titre sans étiquettes entre crochets (« [TNT] »), points séparateurs
+        ni groupe final : « Little.Snitch.v6.4.1-MELKIO » -> « Little Snitch v6.4.1 »."""
+        title = SEPARATOR_DOT.sub(" ", TAG_GROUP.sub(" ", title))
+        return RELEASE_GROUP.sub("", " ".join(title.split()))
 
     def search(self, app_name: str) -> dict:
         """Adapte search_results au contrat historique (mode Updates).
@@ -487,4 +600,5 @@ class TorznabProvider(BaseProvider):
             "torrent_url": best["torrent_url"],
             "downloads": list(best["downloads"]),
             "status": "found",
+            **({"torrent_id": best["torrent_id"]} if best.get("torrent_id") else {}),
         }

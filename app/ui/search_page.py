@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from app.core.search_relevance import clean_query
 from app.ui import theme
+from app.ui.i18n import t
 from app.ui.main_window_parts.results_table import build_results_table
 from app.ui.main_window_parts.search_field import build_search_field
 from app.ui.provider_cell_delegate import ProviderCellDelegate
@@ -43,7 +44,7 @@ STATUS_TERM_MAX = 40
 
 
 def _plural(count: int, singular: str, plural: str) -> str:
-    return f"{count} {singular if count == 1 else plural}"
+    return f"{count} {t(singular if count == 1 else plural)}"
 
 
 def _shorten(text: str, limit: int = STATUS_TERM_MAX) -> str:
@@ -82,7 +83,7 @@ def summarize(stats: RunStats, label_of=lambda name: name) -> tuple[str, str]:
     raisons d'erreur y sont masquées (`mask_url`).
     """
     parts = [
-        "Aucun résultat"
+        t("Aucun résultat")
         if not stats.found
         else _plural(stats.added, "résultat", "résultats")
     ]
@@ -101,7 +102,7 @@ def summarize(stats: RunStats, label_of=lambda name: name) -> tuple[str, str]:
         )
     if stats.skipped:
         names = [label_of(n) for n in stats.skipped]
-        details.append("Sans recherche libre : " + ", ".join(names))
+        details.append(t("Sans recherche libre : ") + ", ".join(names))
     return " · ".join(parts), "\n".join(details)
 
 
@@ -321,7 +322,7 @@ class SearchPage(QWidget):
         run = self._run or RunStats()
         text, tip = summarize(run, self.label_of)
         if cancelled:
-            text = tip = "Recherche annulée"
+            text = tip = t("Recherche annulée")
         elif not self.model.rows and run.query:
             self._no_result_query = run.query
             if not self.model.provider_columns:
@@ -346,6 +347,7 @@ class SearchPage(QWidget):
         return not searchable or all(name in errors for name in searchable)
 
     def set_status(self, text: str, tooltip: str = "") -> None:
+        text, tooltip = t(text), t(tooltip)
         self.status_label.setText(text)
         self.status_label.setToolTip(tooltip or text)
 
@@ -389,8 +391,8 @@ class SearchPage(QWidget):
                 text += f" · {self._kept_note(kept)}"
         else:
             text = (
-                f"Rien supprimé : {self._kept_note(kept)} "
-                "(annule l'installation d'abord)"
+                f"{t('Rien supprimé : ')}{self._kept_note(kept)} "
+                + t("(annule l'installation d'abord)")
             )
         self.set_status(text)
         return removed
@@ -398,8 +400,8 @@ class SearchPage(QWidget):
     def _ask_clear(self, count: int) -> bool:
         answer = QMessageBox.question(
             self,
-            "Vider les résultats",
-            f"Retirer les {count} résultats de la liste ?",
+            t("Vider les résultats"),
+            t("Retirer les {count} résultats de la liste ?", count=count),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -425,8 +427,8 @@ class SearchPage(QWidget):
         count = len(removable)
         if not count:
             self.set_status(
-                f"Rien retiré : {self._kept_note(kept)} "
-                "(annule l'installation d'abord)"
+                f"{t('Rien retiré : ')}{self._kept_note(kept)} "
+                + t("(annule l'installation d'abord)")
             )
             return False
         if count > CLEAR_CONFIRM_THRESHOLD and not self.confirm(count):
@@ -460,10 +462,13 @@ class SearchPage(QWidget):
         elif self._no_result_query and self._empty_message:
             text = self._empty_message
         elif self._no_result_query:
-            text = f"Aucun résultat pour « {_shorten(self._no_result_query)} »"
+            text = t(
+                "Aucun résultat pour « {query} »",
+                query=_shorten(self._no_result_query),
+            )
         else:
             text = INSTRUCTION
-        self.overlay.setText(text)
+        self.overlay.setText(t(text))
         self.overlay.setVisible(True)
 
     def adjust_columns(self) -> None:

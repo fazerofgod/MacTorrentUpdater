@@ -23,7 +23,7 @@ from app.core.installer import InstallCancelled, InstallError
 from app.core.sparkle import numeric_version
 from app.core.version_utils import is_strictly_newer
 from app.core.torrentmac_download import download_torrent
-from app.ui.log_events import NO_JOURNAL, set_log_context
+from app.ui.log_events import NO_JOURNAL, redact, set_log_context
 from app.ui.row_key import is_search_key
 from app.ui.workers import CancellableWorker
 
@@ -479,7 +479,7 @@ class AppInstallWorker(CancellableWorker):
             detail = "erreur réseau (voir le journal)."
         elif isinstance(exc, ValueError):
             logging.exception("Mise à jour : valeur invalide", extra=NO_JOURNAL)
-            detail = str(exc) or "données invalides."
+            detail = redact(str(exc)) or "données invalides."
         elif isinstance(exc, PermissionError):
             logging.exception("Mise à jour : droits insuffisants", extra=NO_JOURNAL)
             detail = "droits insuffisants (voir le journal)."

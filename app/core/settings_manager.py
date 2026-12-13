@@ -25,9 +25,10 @@ UI_OPTION_DEFAULTS = {
     "max_parallel_apps": 6,
     "max_parallel_updates": 2,
     "app_mode": "updates",
+    "language": "fr",
 }
 # Options textuelles à valeurs fermées.
-UI_CHOICES = {"app_mode": ("updates", "search")}
+UI_CHOICES = {"app_mode": ("updates", "search"), "language": ("fr", "en")}
 LOG_PANEL_WIDTH_RANGE = (300, 1200)
 # Plage valide de chaque option entière.
 UI_INT_RANGES = {

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -50,6 +51,7 @@ from app.core.query_template import PLACEHOLDER, replace_sample
 from app.core.settings_manager import host_of
 from app.core.sources import builtin_names, describe_sources
 from app.ui import theme
+from app.ui.i18n import retranslate, t
 from app.ui.icons import (
     initial_pixmap,
     rounded_pixmap,
@@ -82,6 +84,10 @@ TORZNAB_KEY_HELP = (
     "Stockée uniquement sur cet ordinateur ; jamais réaffichée après "
     "l'enregistrement."
 )
+TORZNAB_CATEGORIES_HELP = (
+    "Numéros séparés par des virgules (défaut 4030 : applications Mac). "
+    "« Choisir… » liste les catégories après un test de connexion réussi."
+)
 UNCONFIGURED_TEXT = "Non configurée"
 CATEGORIES_SHOWN = 5
 
@@ -95,7 +101,7 @@ XPATH_FIELDS = (
 
 FAVICON_LIMIT = 256 * 1024
 FAVICON_TIMEOUT_MS = 5000
-DEFAULT_FAVICON_DIR = Path(__file__).resolve().parents[2] / "data" / "favicons"
+DEFAULT_FAVICON_DIR = Path("data") / "favicons"  # dossier courant : app.core.paths
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 
 LABEL_WIDTH = 150
@@ -408,9 +414,31 @@ class SourceForm(QWidget):
         self.api_key_toggle.setFixedWidth(84)
         self.api_key_toggle.setAccessibleName("Afficher la clé API saisie")
         self.api_key_toggle.toggled.connect(self._toggle_key_echo)
+        self.categories_edit = QLineEdit()
+        self.categories_edit.setPlaceholderText("4030")
+        self.categories_edit.setAccessibleName("Catégories")
+        self.categories_edit.setFixedHeight(theme.FIELD_HEIGHT)
+        self.categories_edit.setFixedWidth(theme.FORM_WIDTH - 110 - theme.SPACE_SM)
+        self.categories_pick = _button("Choisir…")
+        self.categories_pick.setFixedWidth(110)
+        self.categories_pick.setFixedHeight(theme.FIELD_HEIGHT)
+        self.categories_pick.setEnabled(False)
+        self.categories_pick.clicked.connect(self._pick_categories)
+        self._known_categories: list[tuple[str, str]] = []
+        self.categories_help = QLabel(TORZNAB_CATEGORIES_HELP)
+        self.categories_help.setObjectName("muted")
+        self.categories_help.setWordWrap(True)
         self.api_key_help = QLabel(TORZNAB_KEY_HELP)
         self.api_key_help.setObjectName("muted")
         self.api_key_help.setWordWrap(True)
+        # QFormLayout sous-estime la hauteur d'un texte replié : sans ce
+        # minimum, l'aide de la clé chevauchait le champ.
+        for help_label in (
+            self.torznab_url_help, self.api_key_help, self.categories_help
+        ):
+            help_label.setMinimumHeight(
+                help_label.heightForWidth(theme.FORM_WIDTH)
+            )
         for edit in (self.torznab_url_edit, self.api_key_edit):
             edit.setFixedHeight(theme.FIELD_HEIGHT)
         self.api_key_toggle.setFixedHeight(theme.FIELD_HEIGHT)
@@ -437,6 +465,19 @@ class SourceForm(QWidget):
         api_key_layout.addLayout(key_row)
         api_key_layout.addWidget(self.api_key_help)
         self.api_key_box = api_key_box
+
+        categories_box = QWidget()
+        categories_layout = QVBoxLayout(categories_box)
+        categories_layout.setContentsMargins(0, 0, 0, 0)
+        categories_layout.setSpacing(theme.SPACE_XS)
+        categories_row = QHBoxLayout()
+        categories_row.setSpacing(theme.SPACE_SM)
+        categories_row.addWidget(self.categories_edit)
+        categories_row.addWidget(self.categories_pick)
+        categories_row.addStretch()
+        categories_layout.addLayout(categories_row)
+        categories_layout.addWidget(self.categories_help)
+        self.categories_box = categories_box
 
         # --- champs principaux
         self.name_edit = QLineEdit()
@@ -501,6 +542,7 @@ class SourceForm(QWidget):
         self.form.addRow(_label("Nom"), self.name_edit)
         self.form.addRow(_label("URL Torznab"), torznab_url_box)
         self.form.addRow(_label("Clé API"), api_key_box)
+        self.form.addRow(_label("Catégories"), categories_box)
         self.form.addRow(_label("URL de recherche"), url_box)
         self.form.addRow(_label("Application de test"), test_box)
         self.torrent_check = QCheckBox("Est-ce un site torrent ?")
@@ -650,7 +692,8 @@ class SourceForm(QWidget):
 
         config = row["config"] if row else {}
         self.title_label.setText(
-            f"Éditer « {row['label']} »" if row else "Ajouter une source"
+            t("Éditer « {label} »", label=row["label"])
+            if row else t("Ajouter une source")
         )
         self.name_edit.setText(config.get("label", ""))
         self.url_edit.setText(config.get("search_url", ""))
@@ -671,6 +714,10 @@ class SourceForm(QWidget):
         )
         self.form.setRowVisible(self.torznab_url_box, torznab)
         self.form.setRowVisible(self.api_key_box, torznab)
+        self.categories_edit.setText(config.get("categories", "") or "")
+        self._known_categories = []
+        self.categories_pick.setEnabled(False)
+        self.form.setRowVisible(self.categories_box, torznab)
 
         has_url = can("search_url")
         has_structure = can("item_xpath")
@@ -775,6 +822,7 @@ class SourceForm(QWidget):
             self.torznab_url_edit,
             self.api_key_edit,
             self.api_key_toggle,
+            self.categories_edit,
             self.test_btn,
             self.reset_btn,
         ):
@@ -811,6 +859,14 @@ class SourceForm(QWidget):
                 for item in result.get("categories") or []
                 if isinstance(item, dict) and item.get("name")
             ]
+            self._known_categories = [
+                (str(item["id"]), str(item["name"]))
+                for item in result.get("categories") or []
+                if isinstance(item, dict)
+                and str(item.get("id") or "").isdigit()
+                and item.get("name")
+            ]
+            self.categories_pick.setEnabled(bool(self._known_categories))
             if names:
                 shown = ", ".join(names[:CATEGORIES_SHOWN])
                 more = len(names) - CATEGORIES_SHOWN
@@ -833,6 +889,31 @@ class SourceForm(QWidget):
                 ),
                 theme.DANGER,
             )
+
+    def _pick_categories(self) -> None:
+        """Menu de cases à cocher (id + nom) qui remplit le champ (un clic
+        coche ou décoche, puis le menu se ferme)."""
+        chosen = {
+            part.strip()
+            for part in self.categories_edit.text().split(",")
+            if part.strip()
+        }
+        menu = QMenu(self)
+        actions = []
+        for identifier, name in self._known_categories:
+            action = menu.addAction(f"{identifier} — {name}")
+            action.setCheckable(True)
+            action.setChecked(identifier in chosen)
+            action.setData(identifier)
+            actions.append(action)
+        menu.exec(self.categories_pick.mapToGlobal(
+            self.categories_pick.rect().bottomLeft()
+        ))
+        picked = [a.data() for a in actions if a.isChecked()]
+        # Ids saisis à la main mais absents de la liste : conservés.
+        known = {identifier for identifier, _ in self._known_categories}
+        extra = [c for c in sorted(chosen) if c not in known]
+        self.categories_edit.setText(",".join([*picked, *extra]))
 
     def _torznab_finished(self) -> None:
         worker, self._torznab_worker = self._torznab_worker, None
@@ -858,7 +939,7 @@ class SourceForm(QWidget):
         app = self._test_app()
         if PLACEHOLDER in url:
             self.url_help.setText(
-                "Aperçu pour « " + app + " » : "
+                t("Aperçu pour « {app} » : ", app=app)
                 + url.replace(PLACEHOLDER, quote_plus(app))
                 if app
                 else URL_HELP
@@ -906,6 +987,7 @@ class SourceForm(QWidget):
             config["base_url"] = self.torznab_url_edit.text().strip()
             # Vide : update_builtin_source conserve la clé enregistrée.
             config["api_key"] = self.api_key_edit.text().strip()
+            config["categories"] = self.categories_edit.text()
         return config
 
     def _reserved(self) -> set[str]:
@@ -1324,6 +1406,7 @@ class SourcesDialog(QDialog):
         layout.addWidget(self.stack)
 
         self._rebuild()
+        retranslate(self)
 
     # --- Navigation ---------------------------------------------------------------
 
@@ -1348,6 +1431,7 @@ class SourcesDialog(QDialog):
             if row is None:
                 return
         self.form.load(row)
+        retranslate(self.form)
         self.stack.setCurrentWidget(self.form)
 
     def in_form(self) -> bool:
@@ -1396,6 +1480,7 @@ class SourcesDialog(QDialog):
             card.set_favicon(self.favicons.pixmap(self._favicon_host(row)))
 
         self.restore_link.setVisible(any(row["hidden"] for row in rows))
+        retranslate(self.list_page)
 
     @staticmethod
     def _favicon_host(row: dict) -> str:
@@ -1415,7 +1500,8 @@ class SourcesDialog(QDialog):
             action()
         except (OSError, ValueError) as exc:
             QMessageBox.warning(
-                self, "Sources", f"Modification impossible : {exc}"
+                self, t("Sources"),
+                t("Modification impossible : {exc}", exc=exc),
             )
             return False
         self._rebuild()
@@ -1442,8 +1528,9 @@ class SourcesDialog(QDialog):
         )
         answer = QMessageBox.question(
             self,
-            "Supprimer la source",
-            f"Supprimer la source « {card.row['label']} » ?{extra}",
+            t("Supprimer la source"),
+            t("Supprimer la source « {label} » ?", label=card.row["label"])
+            + extra,
         )
         if answer != QMessageBox.StandardButton.Yes:
             return

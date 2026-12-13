@@ -16,6 +16,7 @@ from app.core.installed_match import (
     snapshot_inventory,
 )
 from app.ui.search_worker import SearchWorker
+from app.ui.i18n import t
 
 BUSY_MESSAGE = (
     "Un traitement est déjà en cours : attends sa fin ou annule-le "
@@ -189,7 +190,7 @@ class SearchController:
         menu = QMenu(window)
 
         install = menu.addAction(
-            str(row.get("action_label") or self.page.delegate.action_label)
+            t(str(row.get("action_label") or self.page.delegate.action_label))
         )
         usable = (
             bool(action.get("enabled"))
@@ -198,12 +199,12 @@ class SearchController:
         )
         install.setEnabled(usable)
         if not action.get("enabled"):
-            install.setToolTip(str(action.get("reason") or ""))
+            install.setToolTip(t(str(action.get("reason") or "")))
         install.triggered.connect(lambda: self.run_index(action_index))
 
         if installing:
             critical = key in window.install_manager.critical_keys()
-            cancel = menu.addAction("Annuler l'installation")
+            cancel = menu.addAction(t("Annuler l'installation"))
             cancel.setEnabled(not critical)
             cancel.triggered.connect(lambda: window._cancel_installs(key))
 
@@ -212,7 +213,7 @@ class SearchController:
             menu.addSeparator()
             window._populate_source_menu(menu, entries)
         menu.addSeparator()
-        remove = menu.addAction("Supprimer de la liste")
+        remove = menu.addAction(t("Supprimer de la liste"))
         remove.setEnabled(not installing)
         remove.triggered.connect(lambda: self.remove_key(key))
         window._exec_menu(menu, table.viewport().mapToGlobal(point))

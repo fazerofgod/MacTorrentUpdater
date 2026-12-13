@@ -30,12 +30,15 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q -p no:cacheprovide
 ### `app/core/` (logique métier, sans Qt)
 - `providers/` : un module par source (`base.py` contrat commun, `torrentmac.py`,
   `macappdownload.py`, `homebrew.py`, `github.py`, `custom.py`, `custom_structure.py`,
-  `torznab.py` pour C411).
+  `torznab.py` pour C411 : `cat=4030` par défaut (champ `categories` de la popin) + titre citant macOS, titres à points normalisés, 3,5 s entre deux requêtes car HTTP 429 au-delà de ~20/min).
 - `scraper.py` : `MultiProviderScraper` ; `search(...)` (vérification par application)
   et `search_free(...)` (recherche libre, providers `supports_free_search` seulement).
 - `sources.py` : `build_providers(sources_config)` instancie les providers ;
   `describe_sources(sources_config)` produit la description affichée dans la popin.
-- `settings_manager.py` : `SettingsManager`, persistance dans `data/settings.json`.
+- `paths.py` : `use_support_dir()` (appelé en tête de `app/main.py`) fait de
+  `~/Library/Application Support/MacTorrentUpdater` le dossier courant ; tous les chemins `data/...` y pointent
+  (copie unique de `data/` du projet au premier lancement, hors `logs`/`downloads`). Les tests ne l'appellent pas.
+- `settings_manager.py` : `SettingsManager`, persistance dans `data/settings.json` (option `language` : `fr`/`en`).
 - `uninstaller.py` : désinstallation (`find_traces`, `move_to_trash`, `UninstallError`), racines injectables.
 - `installer.py` : extraction sûre (zip, dmg, pkg, tar), validation des entrées,
   copie et remplacement dans `/Applications`, réparation des droits.
@@ -57,10 +60,18 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q -p no:cacheprovide
     de la fenêtre, suspendus en mode Search) ; `mirrored.py` (pastilles d'une installation d'inventaire dans
     les deux délégués) ;
   - `segmented.py` (contrôle segmenté) ;
+  - `language.py` (`apply_language(window, code, save=True)` : change la langue à chaud, appelé au démarrage et par
+    le sous-menu Actions > Langue) ;
   - `results_table.py` ; `mode_controller.py` (`ModeController`, mode courant et mémorisation) ;
   - `search_controller.py` (`SearchController`, lancement, lignes, actions, menu) ;
   - `uninstall_controller.py` (menu « Désinstaller… ») ; `app/ui/uninstall_dialog.py`, `uninstall_worker.py` ;
   - `table_handlers.py` ; `exclusions.py` ; `about_handler.py` ; `actions.py`.
+- `i18n.py` : `t(texte, **kw)`, `retranslate(racine)` et catalogue `EN` indexé par le français. Le français reste la
+  valeur INTERNE (identifiants, constantes, payloads) : on ne traduit qu'à l'affichage (`t()` au moment de peindre,
+  `retranslate` pour les propriétés Qt text/title/toolTip/placeholderText/windowTitle). Erreurs de `app/core`,
+  journal et lignes d'état dynamiques restent en français.
+  **Règle** : tout nouveau texte affiché passe par `t()` ou est couvert par `retranslate`, et doit avoir son entrée EN
+  (`tests/test_language.py` échoue sinon pour la fenêtre et les popins ; les valeurs EN doivent rester uniques).
 - `search_page.py` : page du mode Search (champ d'une ligne, barre de progression et Annuler sous le champ,
   ligne d'état unique, `summarize`) ; `begin_run` vide le tableau (hors lignes protégées).
 - `search_model.py` : `SearchResultsModel` (dédoublonnage, `row_from_hit`, `hit_key`, libellé d'action par ligne :
@@ -103,11 +114,16 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q -p no:cacheprovide
 - Recherche et scan/vérification sont exclusifs (un seul traitement à la fois).
 
 ### Installation (v1)
-- Flux limité à TorrentMac : page_url -> `.torrent` -> aria2 -> extraction -> remplacement.
+- Flux TorrentMac et C411 : torrent -> aria2 -> extraction -> remplacement. TorrentMac : page_url -> `.torrent`
+  (`torrentmac_download`). C411 : `torrent_id` (infohash, seul champ stocké) -> `TorznabProvider.download_torrent`
+  (`t=get` + clé reconstruits dans le provider, créneau de débit partagé) ; `InstallManager._route_fetch` choisit
+  selon `provider` de l'action (`provider_resolver` = provider courant de `scraper.providers`).
+- Updates : `table_model.update_action` prend la plus haute version entre TorrentMac et C411 (`c411_candidate`,
+  TorrentMac à égalité) ; une entrée sans `torrent_id` n'est jamais installable.
 - Clé `search:` seulement : si la cible existe, `AppInstallWorker._refuse_unless_newer` (après
   `resolve_target`, avant `replace`) exige une version extraite strictement supérieure (sinon `InstallError`
   étape `install`). Les installations Updates ne sont pas concernées.
-- Les autres résultats (ex. C411) s'ouvrent ou se copient via le chevron.
+- Les autres résultats s'ouvrent ou se copient via le chevron.
 - `search_free(query, cancel=None, on_provider_done=None)` : `on_provider_done(nom, nb | erreur)` à chaque provider
   terminé ; filtre de pertinence dans `_query_free` (tous les providers, Torznab compris).
 

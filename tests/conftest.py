@@ -12,6 +12,14 @@ def no_real_work_purge(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_torznab_throttle(monkeypatch):
+    """Pas d'espacement C411 (3,5 s) entre les requêtes factices des tests."""
+    from app.core.providers.torznab import TorznabProvider
+
+    monkeypatch.setattr(TorznabProvider, "MIN_INTERVAL", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def no_real_aria2_or_notification(monkeypatch):
     """Ni sonde aria2c au démarrage, ni brew, ni osascript pendant les tests.
 

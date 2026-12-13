@@ -18,3 +18,5 @@ data/downloads/
 build/
 dist/
 *.app
+build-intel/
+handover.md

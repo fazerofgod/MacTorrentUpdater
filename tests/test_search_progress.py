@@ -213,7 +213,7 @@ def test_worker_annotates_torrentmac_hits_with_installed_apps(qapp, tmp_path):
             return {"hits": [
                 {"provider": "torrentmac", "title": "Mole 1.22.0 for Mac",
                  "version": "", "page_url": "https://torrentmac.net/mole/"},
-                {"provider": "c411", "title": "Mole 1.22.0"},
+                {"provider": "github", "title": "Mole 1.22.0"},
             ], "errors": {}, "skipped": []}
 
     inventory = [{
@@ -226,7 +226,7 @@ def test_worker_annotates_torrentmac_hits_with_installed_apps(qapp, tmp_path):
     hits = results[0][1]
     assert hits[0]["local"]["key"] == "path:/Applications/Mole.app"
     assert hits[0]["version"] == "1.22.0"
-    assert "local" not in hits[1]  # seul TorrentMac est installable
+    assert "local" not in hits[1]  # seuls TorrentMac et C411 sont installables
 
 
 # --- page : barre déterminée, cycle de vie ----------------------------

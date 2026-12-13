@@ -171,6 +171,8 @@ class _Job:
     work_root: Path
     applications_dir: Path | None
     name: str = ""
+    provider: str = ""
+    torrent_id: str = ""
 
 
 class _Relay(QObject):
@@ -231,6 +233,7 @@ class InstallManager(QObject):
         max_parallel: Callable[[], int] = lambda: 2,
         worker_factory: Callable = AppInstallWorker,
         steps_factory: Callable[[], InstallSteps] = InstallSteps,
+        provider_resolver: Callable[[str], object] | None = None,
         disk_usage: Callable = shutil.disk_usage,
         clock: Callable[[], float] = time.monotonic,
         poll_interval: float = LOCK_POLL,
@@ -243,6 +246,8 @@ class InstallManager(QObject):
         self._max_parallel = max_parallel
         self._worker_factory = worker_factory
         self._steps_factory = steps_factory
+        # nom -> provider COURANT (sources reconstruites au changement).
+        self._provider_resolver = provider_resolver
         self._disk_usage = disk_usage
         self._clock = clock
         self._poll = poll_interval
@@ -270,6 +275,8 @@ class InstallManager(QObject):
         torrents_dir,
         work_root,
         applications_dir=None,
+        provider: str = "",
+        torrent_id: str = "",
     ) -> bool:
         """Met l'installation en file ; False si `key` est déjà active."""
         if self._closed or not key or self.is_active(key):
@@ -284,6 +291,8 @@ class InstallManager(QObject):
                 Path(applications_dir) if applications_dir is not None else None
             ),
             name=str(row.get("display_name") or row.get("name") or ""),
+            provider=provider or "",
+            torrent_id=torrent_id or "",
         )
         self._states[key] = {
             "percent": 0,
@@ -479,6 +488,7 @@ class InstallManager(QObject):
         base = self._steps_factory()
         return dataclasses.replace(
             base,
+            fetch_torrent=self._route_fetch(job, base.fetch_torrent),
             download=self._wrap_download(job, base.download),
             replace=self._wrap_replace(job, base.replace),
             repair=(
@@ -487,6 +497,25 @@ class InstallManager(QObject):
                 else None
             ),
         )
+
+    def _route_fetch(self, job: _Job, original: Callable) -> Callable:
+        """TorrentMac (ou source inconnue) : étape d'origine ; sinon le
+        `download_torrent(torrent_id, dossier)` du provider courant."""
+        if job.provider in ("", "torrentmac"):
+            return original
+
+        def fetch(_page_url, torrents_dir):
+            provider = (
+                self._provider_resolver(job.provider)
+                if self._provider_resolver
+                else None
+            )
+            download = getattr(provider, "download_torrent", None)
+            if download is None:
+                raise ValueError("Source indisponible : installation impossible")
+            return download(job.torrent_id, torrents_dir)
+
+        return fetch
 
     def _wrap_download(self, job: _Job, original: Callable) -> Callable:
         key = job.key

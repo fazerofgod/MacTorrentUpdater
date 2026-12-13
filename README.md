@@ -20,6 +20,7 @@ et détecte leurs mises à jour sur plusieurs sources, sans jamais modifier les 
   version et la source retenue.
 - **Liens** : ouverture directement sur la zone de téléchargement de la page
   quand elle est détectable (`#id` ou fragment de texte).
+- **Langue** : Français ou English, au choix dans Actions > Langue (appliqué tout de suite, sans redémarrage).
 - **Confort** : thème clair, journal détachable, annulation des traitements,
   réglages persistés, traitements réseau hors thread UI.
 
@@ -67,7 +68,8 @@ La version du bundle provient du fichier `VERSION`.
 ## Mise à jour automatique
 
 Le bouton **Mettre à jour** (remplace la flèche de téléchargement) n'est actif que si une
-nouvelle version est détectée et qu'un torrent TorrentMac plus récent existe.
+nouvelle version est détectée et qu'un torrent plus récent existe chez TorrentMac ou C411 (la version la plus haute
+est utilisée, TorrentMac à égalité).
 
 - **Prérequis** : `aria2c` (`brew install aria2`). Un message d'aide s'affiche si l'outil est absent.
 - **Déroulé** (asynchrone, avec progression) : 1) torrent, 2) téléchargement via aria2c,
@@ -127,8 +129,8 @@ la ligne d'état de la fenêtre (messages de cache et d'inventaire) est masquée
 - **Actions** : pour TorrentMac, le bouton dépend de l'application installée : **Installer** (absente de `/Applications`),
   **Mettre à jour** (installée et résultat strictement plus récent ; même flux que dans Updates, la pastille de progression
   apparaît dans les deux vues) ou **À jour** (grisé, la version installée est dans l'infobulle). L'installée est reconnue
-  par nom de produit, d'abord dans l'inventaire d'Updates, sinon dans `/Applications`. Les autres résultats (C411
-  notamment) s'ouvrent ou se copient via le bouton scindé (chevron : page, lien torrent).
+  par nom de produit, d'abord dans l'inventaire d'Updates, sinon dans `/Applications`. C411 se comporte de la même
+  façon. Les autres résultats s'ouvrent ou se copient via le bouton scindé (chevron : page, lien torrent).
 - **Secrets** : les clés d'API (`apikey`, `token`…) ne sont jamais affichées ni journalisées.
 
 ## Source C411 (Torznab)
@@ -139,8 +141,11 @@ C411 est interrogée via un point d'accès Torznab (Prowlarr, Jackett ou tout in
 2. Coller l'URL Torznab complète (« Copier l'URL du flux Torznab » dans Prowlarr ou Jackett) et renseigner la **Clé API**.
    La clé ne doit pas figurer dans l'URL.
 3. Cliquer **Tester** pour vérifier la connexion, puis **Enregistrer**.
+4. Champ **Catégories** (défaut `4030`, applications Mac) : après un test réussi, **Choisir…** liste les catégories
+   de l'indexeur.
 
-- La clé est stockée localement, dans `data/settings.json` (dossier non versionné).
+- La clé est stockée localement, dans `~/Library/Application Support/MacTorrentUpdater/data/settings.json`
+  (mode 0600 ; le `data/` du projet est copié là au premier lancement).
 - Tant que l'URL ou la clé n'est pas renseignée, la source reste inactive.
 
 ## Données locales

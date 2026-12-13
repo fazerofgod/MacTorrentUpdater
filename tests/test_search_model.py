@@ -216,7 +216,8 @@ def test_update_action_enabled_only_for_torrentmac(model):
     assert ok["enabled"] and ok["page_url"] == TM_PAGE and ok["version"] == "1.0"
     assert not actions["torrentmac:Hors site"]["enabled"]
     c411 = actions["c411:Gamma 3"]
-    assert not c411["enabled"] and c411["reason"] == INSTALL_ONLY_REASON
+    assert not c411["enabled"]
+    assert c411["reason"] == "Torrent C411 absent ou invalide"
     github = actions["github:Repo 1"]
     assert not github["enabled"]
     modes = {r["provider"]: model.data(
@@ -351,8 +352,8 @@ def test_unknown_result_version_is_never_proposed_as_update(model):
 
 def test_other_providers_have_no_row_label(model):
     model.add_hits([{
-        "provider": "c411", "title": "Mole 2.0", "page_url": C411_PAGE,
-        "torrent_url": C411_TORRENT,
+        "provider": "github", "title": "Mole 2.0", "page_url": C411_PAGE,
+        "torrent_url": C411_TORRENT, "is_torrent": True,
         "local": local("1.0"),
     }], "mole")
     row = model.rows[0]

@@ -160,9 +160,11 @@ class MultiProviderScraper:
     def _breaker_observe(self, pname: str, entry: dict) -> None:
         if entry.get("reason") == BREAKER_REASON:
             return  # produit par le disjoncteur : ne compte pas comme un délai
-        # Un blocage anti-robot dure : inutile de réinterroger la source.
+        # Un blocage anti-robot ou une limite de débit (HTTP 429) dure :
+        # inutile de réinterroger la source pendant cette analyse.
+        error = str(entry.get("error") or "")
         self._breaker_record(
-            pname, entry.get("error") in {"Timeout", "blocked"}
+            pname, error in {"Timeout", "blocked"} or "(429)" in error
         )
 
     def _search_one(
@@ -218,6 +220,8 @@ class MultiProviderScraper:
                 "status": status,
                 "is_torrent": bool(getattr(provider, "is_torrent", False)),
             }
+            if result.get("torrent_id"):
+                entry["torrent_id"] = result["torrent_id"]
             if status == "error":
                 entry["error"] = result.get("error")
                 if result.get("reason"):

@@ -7,7 +7,32 @@ et ce projet adhère au [versionnage sémantique](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Ajouté
+- Packaging macOS autonome : `build_MacTorrentUpdater.command` (.dmg Apple Silicon et Intel dans `dist/`),
+  `publish_MacTorrentUpdater.command` (release GitHub) et `signature_Apple_MacTorrentUpdater.command` ; point d'entrée
+  `macos_main.py`.
+- Données (réglages, cache, journaux, téléchargements) dans `~/Library/Application Support/MacTorrentUpdater/data`,
+  pour l'app autonome comme depuis les sources ; `data/` du projet y est copié une fois au premier lancement
+  (hors journaux et téléchargements) et conservé tel quel.
+- C411 devient installable comme TorrentMac. En mode Updates, « Mettre à jour » utilise le torrent de la version la
+  plus haute entre TorrentMac et C411 (TorrentMac à version égale). En mode Search, une ligne C411 propose
+  « Installer », « Mettre à jour » ou « À jour ». Seul l'infohash est conservé ; le `.torrent` est téléchargé par
+  l'API Torznab (`t=get`) avec la clé, qui n'apparaît ni dans les lignes, ni dans le cache, ni dans le journal.
+  Les anciens résultats C411 du cache (sans infohash) ne sont pas installables : relancer la vérification.
+- Popin des sources, C411 : champ « Catégories » (numéros séparés par des virgules, défaut 4030) et bouton
+  « Choisir… » qui liste les catégories récupérées par « Tester la connexion ».
+
 ### Corrigé
+- Popin Sources : l'aide de la clé API ne chevauche plus le champ ; « Choisir… » affiche tous les noms d'une
+  catégorie (C411 : 4030 « PC/0day · PC/Mac »).
+- Infobulles et raisons du bouton de mise à jour : plus de « TorrentMac » figé quand la source est C411.
+- C411 : la recherche ne demande plus que la catégorie PC/Mac (4030 par défaut, modifiable dans la popin ; sauf `cat`
+  déjà présent dans l'URL) et ne garde que les titres qui citent macOS (fini les films, la musique et les versions Linux/Windows).
+- C411 : les titres de release à points (« Little.Snitch.v6.4.1-MELKIO ») sont reconnus en mode Updates.
+- C411 : « Erreur » sur la plupart des applications (HTTP 429). C411 limite à environ 20 requêtes par minute ; les
+  requêtes sont maintenant espacées de 3,5 s (tous threads confondus). Si une source répond quand même 429 trois fois,
+  elle est ignorée pour le reste de l'analyse, comme un blocage.
+- Tests : un test d'installation laissait son thread finir pendant le test suivant (segfault intermittent de la suite).
 - Torznab (C411) : une réponse non XML (ex. URL du site au lieu de `https://c411.org/api`) affiche « Réponse non
   Torznab : vérifiez l'URL de l'API » au lieu de `XMLSyntaxError`.
 - Analyse : une source bloquée par une vérification anti-robot est ignorée après 3 blocages (disjoncteur existant),
@@ -18,6 +43,8 @@ et ce projet adhère au [versionnage sémantique](https://semver.org/lang/fr/).
   après une mise à jour faite hors de l'application).
 
 ### Ajouté
+- Langue : sous-menu Actions > Langue (Français / English), appliqué immédiatement sans redémarrage et mémorisé
+  (réglage `language`). Couvre l'interface fixe ; les erreurs, le journal et ce fichier restent en français.
 - Versionnage automatique : `VERSION` contient « majeure.mineure » et chaque commit incrémente le correctif
   (`app/core/app_version.py`, ex. 1.2.0, 1.2.1…). Version affichée dans le titre de la fenêtre et dans « Nouveautés » ;
   `Generate_App.command` produit `dist/MacTorrentUpdater <version>.app`.

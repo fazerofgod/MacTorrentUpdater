@@ -52,6 +52,10 @@ def providers():
     ]
 
 
+NO_C411_TORRENT = "Torrent C411 absent ou invalide"
+INFOHASH = "9b3b" + "0" * 36
+
+
 def tm_hit(title="Alpha 1.0", page=TM_PAGE, version="1.0"):
     return {
         "provider": "torrentmac", "title": title, "version": version,
@@ -677,7 +681,28 @@ def test_c411_row_never_calls_install_manager(
     position = row_position(win, "c411")
     win._on_row_action(win.search_page.table, search_index(win, position))
     assert submitted == []
-    assert boxes and boxes[-1][2] == INSTALL_ONLY_REASON
+    assert boxes and boxes[-1][2] == NO_C411_TORRENT
+
+
+def test_c411_row_with_torrent_id_installs_through_install_manager(
+    win, tmp_path, monkeypatch, boxes
+):
+    to_search(win)
+    run_search(win, "alpha")
+    fake_aria2(win, tmp_path)
+    submitted = spy_submit(win, monkeypatch)
+    position = row_position(win, "c411")
+    win.search_page.model.rows[position]["by_provider"]["c411"][
+        "torrent_id"
+    ] = INFOHASH
+    win.search_page.model.rows[position]["update_action"] = (
+        win.search_page.model.action_for(win.search_page.model.rows[position])
+    )
+    win._on_row_action(win.search_page.table, search_index(win, position))
+    assert boxes == []
+    (args, kwargs), = submitted
+    assert args[2] == C411_PAGE
+    assert (kwargs["provider"], kwargs["torrent_id"]) == ("c411", INFOHASH)
 
 
 def test_delegate_split_button_hit_zones_and_tooltips(win):
@@ -705,7 +730,7 @@ def test_delegate_split_button_hit_zones_and_tooltips(win):
     )
     data = c411.data(Qt.UserRole)
     assert delegate.split_tooltip(data, "Gamma 3", cell, main.center()) == (
-        INSTALL_ONLY_REASON
+        NO_C411_TORRENT
     )
     assert "Installer" in delegate.split_tooltip(
         tm.data(Qt.UserRole), "Alpha", cell, main.center()
@@ -1549,10 +1574,11 @@ def test_non_torrentmac_rows_keep_their_current_behaviour(win, scraper):
     to_search(win)
     run_search(win, "alpha")
     c411 = win.search_page.model.rows[row_position(win, "c411")]
-    assert "action_label" not in c411
+    # Sans infohash (ancien résultat) : « Installer » grisé, jamais actif.
+    assert c411["action_label"] == "Installer"
+    assert c411["action_enabled"] is False
     payload = payload_of(win, row_position(win, "c411"))
-    assert payload["action_label"] is None
-    assert payload["reason"] == INSTALL_ONLY_REASON
+    assert payload["reason"] == NO_C411_TORRENT
 
 
 def test_inventory_update_from_search_shows_pill_on_both_views(

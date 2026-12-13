@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QFont, QPen
 from PySide6.QtWidgets import QHeaderView
 
 from app.ui import theme
+from app.ui.i18n import t
 from app.ui.table_model import format_version
 
 TORRENT_TAG = "Torrent"
@@ -119,11 +120,11 @@ def source_tooltip(best: dict) -> str:
     """Infobulle du bouton source : site, version, torrent et autres sources."""
     lines = [f"{best['label']} · {format_version(best['version'])}"]
     if best.get("is_torrent"):
-        lines.append(f"Source {TORRENT_TAG}")
+        lines.append(t("Source {tag}", tag=TORRENT_TAG))
     lines.append(
-        "Cliquer pour ouvrir la page"
+        t("Cliquer pour ouvrir la page")
         if best.get("url")
-        else "Pas de page de téléchargement connue"
+        else t("Pas de page de téléchargement connue")
     )
     if best.get("others"):
         lines.append("")
@@ -133,7 +134,7 @@ def source_tooltip(best: dict) -> str:
 
 def others_tooltip(best: dict) -> str:
     """Infobulle listant les autres sources proposant une mise à jour."""
-    lines = ["Aussi disponible sur :"]
+    lines = [t("Aussi disponible sur :")]
     for other in best.get("others") or []:
         torrent = " (torrent)" if other.get("is_torrent") else ""
         lines.append(f"{other['label']} {other['version']}{torrent}")
@@ -170,6 +171,6 @@ class CompactGridHeader(QHeaderView):
             painter.drawText(
                 QRect(zone.left(), rect.top(), zone.width(), rect.height()),
                 Qt.AlignLeft | Qt.AlignVCenter,
-                text,
+                t(text),
             )
         painter.restore()

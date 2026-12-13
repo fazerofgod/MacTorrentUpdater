@@ -12,13 +12,19 @@ from app.core.providers.custom import (
     _check_xpath,
     validate_search_url,
 )
-from app.core.providers.torznab import check_api_key, check_endpoint
+from app.core.providers.torznab import (
+    CATEGORIES_RE,
+    MAC_CATEGORIES,
+    check_api_key,
+    check_endpoint,
+)
 
 # Liste d'origine, jamais mutée : les providers sont construits une fois.
 BUILTIN_SOURCES = list(DEFAULT_PROVIDERS)
 
 OVERRIDE_KEYS = (
-    "label", "search_url", *STRUCTURE_KEYS, "result_xpath", "base_url", "api_key"
+    "label", "search_url", *STRUCTURE_KEYS, "result_xpath", "base_url", "api_key",
+    "categories",
 )
 XPATH_LABELS = {
     "item_xpath": "du bloc de résultat",
@@ -57,6 +63,7 @@ def _defaults(provider) -> dict:
         # Sources à configurer (Torznab) : vides par défaut.
         "base_url": "",
         "api_key": "",
+        "categories": MAC_CATEGORIES,
         **{key: structure.get(key, "") for key in STRUCTURE_KEYS},
     }
 
@@ -74,6 +81,12 @@ def _check_override_field(key: str, value: str) -> None:
         check_endpoint(value)
     elif key == "api_key":
         check_api_key(value)
+    elif key == "categories":
+        if not CATEGORIES_RE.fullmatch(value):
+            raise ValueError(
+                "Catégories invalides : numéros séparés par des virgules "
+                "(ex. 4030)."
+            )
     else:
         _check_xpath(
             value,
@@ -121,7 +134,12 @@ def normalize_builtin_override(
         value = config.get(key)
         if not isinstance(value, str):
             value = ""
-        value = " ".join(value.split()) if key == "label" else value.strip()
+        if key == "label":
+            value = " ".join(value.split())
+        elif key == "categories":
+            value = "".join(value.split())  # espaces tolérés, retirés
+        else:
+            value = value.strip()
         if not value or value == defaults[key]:
             continue
         try:
@@ -266,6 +284,8 @@ def describe_sources(sources_config: dict) -> list[dict]:
             # Jamais la clé elle-même : cette description peut être journalisée.
             config["api_key"] = ""
             config["has_api_key"] = bool(effective.api_key)
+        if "categories" in p.editable_fields:
+            config["categories"] = effective.categories
         rows.append({
             "name": p.name,
             "label": effective.label,

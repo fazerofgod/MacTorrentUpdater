@@ -33,7 +33,7 @@ RSS = """<?xml version="1.0" encoding="UTF-8"?>
   <channel>
     <title>Indexeur</title>
     <item>
-      <title>Final Cut Pro 10.8.1 [TNT]</title>
+      <title>Final Cut Pro 10.8.1 [TNT] [macOS]</title>
       <guid>https://tracker.example/details/1</guid>
       <comments>https://tracker.example/details/1#comments</comments>
       <pubDate>Mon, 01 Dec 2025 10:00:00 +0000</pubDate>
@@ -46,14 +46,14 @@ RSS = """<?xml version="1.0" encoding="UTF-8"?>
       <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:ABC123"/>
     </item>
     <item>
-      <title>Final Cut Pro 10.8.1</title>
+      <title>Final Cut Pro 10.8.1 macOS</title>
       <guid>abc-guid-not-a-url</guid>
       <link>https://tracker.example/dl/2.torrent</link>
       <torznab:attr name="seeders" value="40"/>
       <torznab:attr name="size" value="4096"/>
     </item>
     <item>
-      <title>Final Cut Pro 10.7</title>
+      <title>Final Cut Pro 10.7 [MacOS]</title>
       <link>https://tracker.example/dl/3.torrent</link>
       <torznab:attr name="seeders" value="99"/>
     </item>
@@ -131,9 +131,9 @@ def ok(body=RSS):
 def test_parse_feed_items():
     hits = parse_feed(RSS, "c411", 20)
     assert [h["title"] for h in hits] == [
-        "Final Cut Pro 10.8.1 [TNT]",
-        "Final Cut Pro 10.8.1",
-        "Final Cut Pro 10.7",
+        "Final Cut Pro 10.8.1 [TNT] [macOS]",
+        "Final Cut Pro 10.8.1 macOS",
+        "Final Cut Pro 10.7 [MacOS]",
         "Autre App 1.0",
     ]
     first = hits[0]
@@ -184,7 +184,7 @@ def test_xml_entities_are_not_resolved():
 @pytest.mark.parametrize(
     "title, version",
     [
-        ("Final Cut Pro 10.8.1 [TNT]", "10.8.1"),
+        ("Final Cut Pro 10.8.1 [TNT] [macOS]", "10.8.1"),
         ("App.v1.2.3.macOS-GRP", "1.2.3"),
         ("App 2025", ""),
         ("", ""),
@@ -200,14 +200,15 @@ def test_version_from_title(title, version):
 def test_search_results_builds_standard_request():
     provider = make(ok())
     hits = provider.search_results("Final Cut", limit=7)
-    assert len(hits) == 4
+    assert len(hits) == 3  # « Autre App 1.0 » (sans macOS) écarté
     url, kwargs = provider.session.calls[0]
     parts = urlsplit(url)
     assert (parts.scheme, parts.netloc, parts.path) == (
         "http", "localhost:9696", "/api",
     )
     assert parse_qs(parts.query) == {
-        "t": ["search"], "q": ["Final Cut"], "limit": ["7"], "apikey": [KEY],
+        "t": ["search"], "q": ["Final Cut"], "limit": ["7"],
+        "cat": ["4030"], "apikey": [KEY],
     }
     assert "xml" in kwargs["headers"]["Accept"]
 
@@ -219,6 +220,46 @@ def test_existing_query_string_is_preserved():
     assert query["cat"] == ["4030"]
     assert query["t"] == ["search"]  # le « t » de la base est remplacé
     assert query["q"] == ["a b&c"]
+
+
+def test_search_results_keep_only_mac_titles():
+    # « Autre App 1.0 » (sans macOS) est écarté, comme les films de C411.
+    titles = [h["title"] for h in make(ok()).search_results("x")]
+    assert titles == [
+        "Final Cut Pro 10.8.1 [TNT] [macOS]",
+        "Final Cut Pro 10.8.1 macOS",
+        "Final Cut Pro 10.7 [MacOS]",
+    ]
+
+
+@pytest.mark.parametrize("title, query, version", [
+    ("Little.Snitch.v6.4.1-MELKIO [macOS Multi KEYGEN]", "Little Snitch", "6.4.1"),
+    ("Ableton.Live.12.Suite.v12.3.5–HCiSO.[macOS.Multi]", "Ableton Live 12 Suite", "12.3.5"),
+    ("Microsoft-Office 16.80 [macOS]", "Office", None),  # égalité stricte du produit
+])
+def test_dotted_release_titles_match(title, query, version):
+    from app.core.providers.base import match_title
+
+    clean = TorznabProvider._title_for_match(title)
+    assert match_title(clean, query, allow_v_prefix=True) == version
+
+
+def test_requests_are_spaced_across_threads(monkeypatch):
+    now = [100.0]
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(TorznabProvider, "MIN_INTERVAL", 3.5)
+    monkeypatch.setattr(TorznabProvider, "_next_slot", 0.0)
+    monkeypatch.setattr(TorznabProvider, "_clock", staticmethod(lambda: now[0]))
+    monkeypatch.setattr(TorznabProvider, "_sleep", staticmethod(sleep))
+    # Deux instances : la limite est celle du compte, pas de l'objet.
+    make(ok()).search_results("a")
+    make(ok()).search_results("b")
+    make(ok()).search_results("c")
+    assert waits == [3.5, 7.0]
 
 
 def test_unconfigured_makes_no_request():
@@ -367,7 +408,7 @@ def test_redirect_downgrade_to_public_http_is_rejected():
 def test_redirect_on_same_host_is_followed():
     redirect = FakeResponse(302, b"", {"Location": "/other/api?t=search"})
     provider = make(redirect, ok(), base="http://localhost:9696/api")
-    assert len(provider.search_results("x")) == 4
+    assert len(provider.search_results("x")) == 3
     assert len(provider.session.calls) == 2
 
 
@@ -644,7 +685,7 @@ def test_describe_sources_never_exposes_api_key(tmp_path):
     assert rows["c411"]["configured"] is False
     assert rows["c411"]["config"]["has_api_key"] is False
     assert rows["c411"]["editable_fields"] == [
-        "api_key", "base_url", "label",
+        "api_key", "base_url", "categories", "label",
     ]
     assert "base_url" not in rows["torrentmac"]["config"]
 

@@ -200,6 +200,14 @@ def build_main_window_ui(window):
     window.actions_menu.addAction(window.action_install_aria2)
     window.actions_menu.addAction(window.action_clear_cache)
     window.actions_menu.addSeparator()
+    (
+        window.language_menu,
+        window.language_group,
+        window.language_actions,
+    ) = _build_choice_menu(
+        window, window.actions_menu, "Langue", ["Français", "English"]
+    )
+    window.actions_menu.addMenu(window.language_menu)
     window.actions_menu.addAction(window.action_changelog)
     window.actions_btn.setMenu(window.actions_menu)
 

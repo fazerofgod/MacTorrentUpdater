@@ -786,13 +786,17 @@ def test_breaker_opens_after_three_timeouts_and_skips_provider():
 
 
 class BlockedFake(CountingFake):
+    error = "blocked"
+
     def search(self, app_name):
         self.calls += 1
-        return {"status": "error", "error": "blocked", "reason": "anti-robot"}
+        return {"status": "error", "error": self.error, "reason": "anti-robot"}
 
 
-def test_breaker_opens_after_three_blocks():
+@pytest.mark.parametrize("error", ["blocked", "HTTPError (429)"])
+def test_breaker_opens_after_three_blocks(error):
     blocked = BlockedFake("blocked")
+    blocked.error = error  # 429 : limite de débit (C411), même traitement
     scraper = MultiProviderScraper([blocked], timeout=1, per_provider_limit=5)
     for _ in range(3):
         scraper.search("App")

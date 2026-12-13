@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from app.core.logger import setup_logger
+from app.core.paths import use_support_dir
 from app.core.app_scanner import AppScanner
 from app.core.cache_manager import CacheManager
 from app.core.scraper import MultiProviderScraper
@@ -12,6 +13,8 @@ from app.ui.main_window import MainWindow
 
 
 def main() -> int:
+    # Avant tout accès à data/ : réglages dans Application Support.
+    use_support_dir()
     Path("data/logs").mkdir(parents=True, exist_ok=True)
 
     setup_logger()

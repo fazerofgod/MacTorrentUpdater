@@ -24,6 +24,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 
 from app.ui import icons, theme
 from app.ui.log_events import LogEvent
+from app.ui.i18n import t
 
 LOG_LINE_HEIGHT_PERCENT = 150
 LOG_MAX_BLOCKS = 5000
@@ -240,6 +241,6 @@ class LogDockTitleBar(QWidget):
         icons.style_icon_button(
             self.detach_btn,
             icons.detach_icon(),
-            "Rattacher le journal" if floating else "Détacher le journal",
+            t("Rattacher le journal" if floating else "Détacher le journal"),
             theme.ICON_BUTTON_SIZE_DOCK,
         )
